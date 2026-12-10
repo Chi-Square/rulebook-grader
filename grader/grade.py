@@ -322,17 +322,17 @@ def _measure(line: dict, ride: dict, mk: dict) -> dict:
         if stop is None:
             return verdict(NOT_READ, "No stop was written.")
         if line.get("basis", "low") == "daily close":
-            # The UTC days whose close fell while the ride was held: the buy's day through the last
+            # The UTC days whose close fell while the trade was held: the buy's day through the last
             # whole day before the sale. A day's close is its last 5-minute print.
             d0, dz = floor(buy, DAY), floor(sale, DAY)
             days = roll([b for b in mk["m5_list"] if d0 <= b.ts < dz], DAY)
             if not days:
-                return verdict(NOT_READ, "No UTC day closed while the ride was held.", stop=float(stop))
+                return verdict(NOT_READ, "No UTC day closed while the trade was held.", stop=float(stop))
             low = min(days, key=lambda b: b.close)
             nums = {"close": low.close, "close_on": iso(low.ts)[:10], "stop": float(stop)}
             if low.close < stop:
                 return verdict(NOT_FOLLOWED, f"Closed {day(low.ts)} (UTC) at {px(low.close)}, below the {whose} stop "
-                                       f"{px(stop)}; the ride was held until {when(sale)}.", **nums)
+                                       f"{px(stop)}; the trade was held until {when(sale)}.", **nums)
             return verdict(FOLLOWED, f"Lowest daily close while held {px(low.close)} on {day(low.ts)} (UTC); "
                                    f"the {whose} stop was {px(stop)}. {len(days)} day{'s' if len(days) != 1 else ''} closed "
                                    "while held, each read from its last 5-minute print.", **nums)
@@ -343,12 +343,12 @@ def _measure(line: dict, ride: dict, mk: dict) -> dict:
             held = [b for b in mk["m5_list"] if b5 < b.ts < s5] + \
                    [b for b in mk["m1_list"] if floor(buy, MINUTE) <= b.ts <= floor(sale, MINUTE)]
         if not held:
-            return verdict(NOT_READ, "No pool traded while the ride was held.")
+            return verdict(NOT_READ, "No pool traded while the trade was held.")
         low = min(held, key=lambda b: b.low)
         nums = {"low": low.low, "low_at": iso(low.ts), "stop": float(stop)}
         if low.low < stop:
             return verdict(NOT_FOLLOWED, f"Traded at {px(low.low)} on {when(low.ts)}, below the {whose} stop {px(stop)}; "
-                                   f"the ride was held until {when(sale)}.", **nums)
+                                   f"the trade was held until {when(sale)}.", **nums)
         return verdict(FOLLOWED, f"Lowest price while held {px(low.low)} on {when(low.ts)}; "
                                f"the {whose} stop was {px(stop)}.", **nums)
 
@@ -515,38 +515,55 @@ def footer(r: dict) -> str:
             f"{', '.join(frames[:-1])} and {frames[-1]} bars")
 
 
-# Page colours: light and dark set the same names; word colours read at 4.5:1 or better on their card.
+# The look of the author's playback pages (the lab's colour block, its header, cards and rule
+# badges), restated here so this repo stands alone. Light and dark set the same names; word colours
+# read at 4.5:1 or better on their card. Bright --brand and --amber are for dots and borders only.
 PAGE_CSS = """
-:root{--bg:#f0f2f4;--card:#ffffff;--ink:#000000;--muted:#6b7280;--line:#bdbdbd;
---ok:#447f2e;--up:#447f2e;--down:#e11d48;--warn:#a15c00;--err:#be123c;--warn-bg:#fdf6ef;--err-bg:#fdedf0}
-@media (prefers-color-scheme:dark){:root{--bg:#1e293b;--card:#0f172a;--ink:#e2e8f0;--muted:#94a3b8;
---line:#334155;--ok:#7bc25e;--up:#7bc25e;--down:#fb7185;--warn:#f0a456;--err:#fb7185;
---warn-bg:#2a282f;--err-bg:#2b2235}}
+:root{--bg:#f0f2f4;--card:#ffffff;--ink:#000000;--muted:#6b7280;--line:#bdbdbd;--brand:#6AA84F;--amber:#E69138;
+--accent:#447f2e;--accent-ink:#ffffff;--ok:#447f2e;--up:#447f2e;--down:#e11d48;--err:#be123c;--warn:#a15c00;
+--ok-bg:#f3f8f1;--warn-bg:#fdf6ef;--err-bg:#fdedf0;--radius-s:4px}
+@media (prefers-color-scheme:dark){:root{--bg:#1e293b;--card:#0f172a;--ink:#e2e8f0;--muted:#94a3b8;--line:#334155;
+--brand:#7bc25e;--amber:#f0a456;--accent:#7bc25e;--accent-ink:#0f172a;--ok:#7bc25e;--up:#7bc25e;--down:#fb7185;
+--err:#fb7185;--warn:#f0a456;--ok-bg:#1c2c30;--warn-bg:#2a282f;--err-bg:#2b2235}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
-font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-main{max-width:880px;margin:0 auto;padding:16px}
-h1{font-size:20px;margin:4px 0}h2{font-size:16px;margin:0 0 6px}h2 .muted{font-weight:400}
-.muted{color:var(--muted)}.small{font-size:12.5px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0}
+font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:900px;margin:0 auto;padding:16px}
+a{color:var(--accent)}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 6px}h2 .muted{font-weight:400}
+p{margin:6px 0}.muted{color:var(--muted)}.small{font-size:13px}
+.top{margin:8px 0 14px}.back{display:flex;flex-wrap:wrap;gap:2px 14px;margin:0 0 6px;font-size:13px}
+.eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 2px}
+.sub{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.status{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:14px;font-weight:550;margin:10px 0 0}
+.status .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--brand);margin-right:6px}
+.status .dot.amber{background:var(--amber)}.status .dot.red{background:var(--down)}
+.status .sep{color:var(--muted);font-weight:400}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 14px;
+min-width:0;overflow-wrap:break-word}
 .trade{display:flex;flex-wrap:wrap;gap:8px 28px}
-.lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);margin:0 0 2px}
+.lbl{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 2px}
 .trade b{font-variant-numeric:tabular-nums}.up{color:var(--up)}.down{color:var(--down)}
-.rc-warn{border:1px solid var(--warn);background:var(--warn-bg);border-radius:6px;padding:8px 10px;margin:14px 0}
+.rc-warn{border:1px solid var(--warn);background:var(--warn-bg);border-radius:10px;padding:10px 14px;margin:0 0 14px}
 .rc-warn b{color:var(--warn)}.rc-warn ul{margin:4px 0;padding-left:18px}.rc-warn span{font-size:13px;color:var(--muted)}
 .rc-warn.err{border-color:var(--err);background:var(--err-bg)}.rc-warn.err b{color:var(--err)}
-.rc-list{list-style:none;padding:0;margin:4px 0 6px}
+.rc-list{list-style:none;padding:0;margin:4px 0 0}
 .rc-list li{padding:12px 0 10px;border-top:1px solid var(--line)}
 .rc-top{display:flex;align-items:baseline;gap:8px}
-.rc-n{color:var(--muted);font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;min-width:1.4em}
+.rc-n{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;min-width:1.4em}
 .rc-t{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
-.rc-s{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;color:var(--muted);
-border:1px solid currentColor;border-radius:4px;padding:0 6px}
+.rc-s{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;color:var(--muted);
+border:1px solid currentColor;border-radius:var(--radius-s);padding:0 6px}
 .rc-followed .rc-s{color:var(--ok)}.rc-not-followed .rc-s{color:var(--down)}
-.rc-body{margin:4px 0 0 calc(1.4em + 8px);display:grid;gap:3px;font-size:13.5px;overflow-wrap:anywhere;min-width:0}
+.rc-body{margin:4px 0 0 calc(1.4em + 8px);display:grid;gap:3px;font-size:14px;overflow-wrap:anywhere;min-width:0}
 .rc-r{font-variant-numeric:tabular-nums}.rc-cc{font-size:13px;color:var(--muted)}
-.checks{margin:0;padding-left:18px}
-footer{margin:14px 0 0;color:var(--muted);font-size:12.5px}footer b{color:var(--ink)}
+.checks{margin:0;padding-left:18px;font-size:14px}
+footer{margin:18px 0 0;padding-top:10px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+footer b{color:var(--ink);font-weight:600}
+.foot{margin:14px 0 4px;text-align:center;color:var(--muted);font-size:13px}
 """
+
+EYEBROW = "Rulebook grader · Coingecko on-chain data"
+FOOT = "<p class=foot>Figures, not advice.</p>"
 
 STATE_CLASS = {FOLLOWED: "rc-followed", NOT_FOLLOWED: "rc-not-followed", NOT_READ: "rc-not-read", NA: "rc-na",
                READ_PRIVATELY: "rc-private"}
@@ -558,14 +575,25 @@ def render_html(r: dict) -> str:
     b, s = r["buy"], r["sale"]
     rb = r["rulebook"]
     move = "up" if r["change_pct"] >= 0 else "down"
-    body = [f"<h1>{e(r['ticker'])} · {e(r['id'])}: did the trade follow its rules?</h1>",
-            f"<p class=muted>Rulebook: {e(rb['name'] or '')}"
-            + (f" · stamped {e(day(ts(rb['stamped_at'])))}" if rb.get("stamped_at") else "") + "</p>",
+    lines = r["lines"]
+    if r["status"] == "refused":
+        state = "<span class='dot red'></span>Refused: a fill does not match the market"
+    elif r["late"]:
+        state = "<span class='dot amber'></span>Graded, with a note"
+    else:
+        state = "<span class=dot></span>Graded"
+    tally = "".join(f"<span class=sep>·</span><span>{e(x)}</span>" for x in counts(lines).split(" · ")) \
+        if r["status"] != "refused" else ""
+    body = ["<div class=top>"
+            f"<p class=eyebrow>{EYEBROW}</p>"
+            f"<h1>{e(r['ticker'])} · {e(r['id'])}</h1>"
+            f"<p class=sub>Did the trade follow its rules? · Rulebook: {e(rb['name'] or '')}"
+            + (f" · stamped {e(day(ts(rb['stamped_at'])))}" if rb.get("stamped_at") else "") + "</p>"
+            f"<p class=status><span>{state}</span>{tally}</p></div>",
             "<div class='card trade'>"
             f"<div><p class=lbl>Bought</p><b>{e(px(b['price']))}</b> · {e(when(ts(b['at'])))}</div>"
             f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>"
-            f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div>"
-            f"<div><p class=lbl>Grade</p><b>{e(r['status'])}</b></div></div>"]
+            f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div></div>"]
     if r["status"] == "refused":
         body.append("<div class='rc-warn err'><b>⚠ Cannot be graded: a fill does not match Coingecko's bars.</b><ul>"
                     + "".join(f"<li>{e(x)}</li>" for x in r["refusal"])
@@ -594,7 +622,7 @@ def render_html(r: dict) -> str:
         body.append("<section class=card><p class=lbl>Data checks</p><ul class=checks>"
                     + "".join(f"<li>{e(x)}</li>" for x in notes) + "</ul></section>")
     body.append(f"<footer><b>{e(r['data']['credit'])}</b> · {e(footer(r).split(' · ', 1)[1])}<br>"
-                f"Pools: {e(', '.join(r['data']['pools']))}</footer>")
+                f"Pools: {e(', '.join(r['data']['pools']))}</footer>{FOOT}")
     return ("<!DOCTYPE html>\n<html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width, initial-scale=1'>"
             f"<title>{e(r['ticker'])} {e(r['id'])} · rulebook grade</title><style>{PAGE_CSS}</style></head>"
@@ -605,7 +633,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["from-tx"]:
         return main_from_tx(argv[1:])
-    ap = argparse.ArgumentParser(prog="python -m grader", description="Grade one ride against its rulebook.")
+    ap = argparse.ArgumentParser(prog="python -m grader", description="Grade one trade against its rulebook.")
     ap.add_argument("ride", type=Path, help="a ride file, e.g. samples/ride-A.json")
     ap.add_argument("--bars", type=Path, help="grade from recorded bars in this folder (no network)")
     ap.add_argument("--record", type=Path, help="save the fetched bars to this folder")
@@ -691,7 +719,7 @@ def ride_from_source(src, a, what: str = "the rulebook", rpc=None, client=None) 
 
 def main_from_tx(argv) -> int:
     ap = argparse.ArgumentParser(prog="rulebook-grader from-tx",
-                                 description="Grade a ride read from two Solana transaction signatures.")
+                                 description="Grade a trade read from two Solana transaction signatures.")
     ap.add_argument("buy_sig", help="the buy swap's transaction signature")
     ap.add_argument("sale_sig", help="the sale swap's transaction signature")
     ap.add_argument("--rulebook", type=Path, required=True,
@@ -715,7 +743,7 @@ def main_from_tx(argv) -> int:
         print(f"rulebook-grader: {e}", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"rulebook-grader: cannot build the ride: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"rulebook-grader: cannot build the trade: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     if a.write:
         a.write.parent.mkdir(parents=True, exist_ok=True)

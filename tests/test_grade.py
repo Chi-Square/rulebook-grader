@@ -402,13 +402,13 @@ RIDE_A_PRIVATE = {   # (side, n): (verdict, start of evidence), as the author's 
     ("entry", 1): (FOLLOWED, "Weekly swings up at the buy (highs 1,036.13 → 1,108.72, lows 737.88 → 902.60)"),
     ("entry", 3): (FOLLOWED, "Entry zone confluence resolved from the trader's own chart marks."),
     ("entry", 4): (NOT_FOLLOWED, "Plan target 756.00 vs buy 693.21 is +9.1%; the line asks at least 10%."),
-    ("entry", 5): (FOLLOWED, "First ride at 20–30% of planned size, resolved from the trader's own plan."),
-    ("entry", 7): (FOLLOWED, "No earlier losing ride on MU in the trader's history."),
+    ("entry", 5): (FOLLOWED, "First buy at 20–30% of planned size, resolved from the trader's own plan."),
+    ("entry", 7): (FOLLOWED, "No earlier losing trade on MU in the trader's history."),
     ("entry", 8): (FOLLOWED, "Resolved from the trader's own journal at the buy."),
-    # A ride is sold whole: the venue allows no partial exit, so layer, trim and trail lines do not apply.
-    ("exit", 1): (NA, "A ride is sold whole; it cannot be exited in parts. All 1.7837 left in one sale at 758.60."),
-    ("exit", 2): (NA, "A ride is sold whole; there is no trim."),
-    ("exit", 3): (NA, "A ride is sold whole; nothing is left to trail."),
+    # A trade is sold whole: the venue allows no partial exit, so layer, trim and trail lines do not apply.
+    ("exit", 1): (NA, "A trade is sold whole; it cannot be exited in parts. All 1.7837 left in one sale at 758.60."),
+    ("exit", 2): (NA, "A trade is sold whole; there is no trim."),
+    ("exit", 3): (NA, "A trade is sold whole; nothing is left to trail."),
 }
 
 
@@ -522,7 +522,7 @@ def test_a_daily_close_under_the_stop_is_not_followed(ride_b):
     v = line(grade(ride_b, MARKET_B), "exit", 1)
     assert v["state"] == NOT_FOLLOWED
     assert v["evidence"] == ("Closed Nov 20 (UTC) at 609.15, below the plan's stop 610.00; "
-                             "the ride was held until Nov 23 14:48 UTC.")
+                             "the trade was held until Nov 23 14:48 UTC.")
 
 
 def test_only_days_that_closed_while_held_count(ride_b):
@@ -533,7 +533,7 @@ def test_only_days_that_closed_while_held_count(ride_b):
     assert v["state"] == FOLLOWED and "1 day closed while held" in v["evidence"]
     ride_b["sale"]["at"] = "2026-11-20T23:30:00Z"        # sold before the buy's day closed
     v = measure(exit1, ride_b, mk)
-    assert v["state"] == NOT_READ and v["evidence"] == "No UTC day closed while the ride was held."
+    assert v["state"] == NOT_READ and v["evidence"] == "No UTC day closed while the trade was held."
     ride_b["plan"]["stop"] = None                          # the line's own number when the plan has none
     ride_b["sale"]["at"] = RIDE_B["sale"]["at"]
     assert measure({**exit1, "price": 595.33}, ride_b, mk)["evidence"].split(";")[1].startswith(" the line's stop was 595.33")
@@ -597,7 +597,7 @@ def test_ride_c_rulebook_predates_the_trade_so_there_is_no_late_note():
     assert "EXIT RULES · 0 followed · 1 not followed · 1 not read · 3 does not apply" in text
     for n in (1, 2, 3):   # a ride is sold whole: no layers, trims or remainder
         v = line(r, "exit", n)
-        assert v["state"] == NA and v["private"] and v["evidence"].startswith("A ride is sold whole")
+        assert v["state"] == NA and v["private"] and v["evidence"].startswith("A trade is sold whole")
 
 
 def test_ride_c_fills_sit_inside_their_bars():

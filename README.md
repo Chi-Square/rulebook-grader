@@ -239,4 +239,4 @@ trades the order is placed by Trade, the author's trading tool, not by the trade
 
 ## License
 
-None (all rights reserved)
+MIT. See [LICENSE](LICENSE).

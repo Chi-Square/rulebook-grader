@@ -34,7 +34,7 @@ from urllib.parse import parse_qs
 
 from grader import solana
 from grader.coingecko import Client, CoingeckoError
-from grader.grade import (PAGE_CSS, Market, fetch_market, grade, load_market, render_html,
+from grader.grade import (EYEBROW, FOOT, PAGE_CSS, Market, fetch_market, grade, load_market, render_html,
                           ride_from_source, save_market)
 
 ROOT = Path(os.environ.get("GRADER_ROOT") or Path(__file__).resolve().parent.parent)
@@ -115,7 +115,7 @@ def sample_page(name: str) -> str:
     r = grade(sample_ride(name), load_market(ROOT / "tests" / "fixtures" / name))
     again = (f"<form class=again method=post action=/sample/{name}/live>"
              "<button>Grade it again on live Coingecko data</button></form>")
-    return with_back(render_html(r), "A sample ride, graded from Coingecko bars recorded when it was first graded.",
+    return with_back(render_html(r), "A sample trade, graded from Coingecko bars recorded when it was first graded.",
                      again)
 
 
@@ -127,19 +127,19 @@ def live_sample_page(name: str, client=None) -> str:
         save_market(m, cache_dir() / cache_key(ride))
     except OSError:
         pass
-    note = (f"A sample ride, graded on bars fetched from Coingecko just now "
+    note = (f"A sample trade, graded on bars fetched from Coingecko just now "
             f"({time.strftime('%b %-d %H:%M UTC', time.gmtime())}).")
     return with_back(render_html(grade(ride, m)), note)
 
 
-TOP_CSS = ("a{color:inherit}.again{display:inline}.again button{font:inherit;font-size:12.5px;color:inherit;"
-           "background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}")
+TOP_CSS = (".again{display:inline}.again button{font:inherit;font-size:13px;"
+           "color:var(--accent);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}")
 
 
 def with_back(page: str, note: str = "", extra: str = "") -> str:
-    top = ("<p class=small><a href=/>← Grade another trade</a>"
-           + (f" · <span class=muted>{html.escape(note)}</span>" if note else "")
-           + (f" · {extra}" if extra else "") + "</p>")
+    top = ("<div class=back><a href=/>← Grade another trade</a>"
+           + (f"<span class=muted>{html.escape(note)}</span>" if note else "")
+           + extra + "</div>")
     return page.replace("</style>", TOP_CSS + "</style>", 1).replace("<main>", "<main>" + top, 1)
 
 
@@ -155,14 +155,25 @@ def scrub(msg: str) -> str:
 # --- pages --------------------------------------------------------------------------------
 
 FORM_CSS = """
-label{display:block;font-weight:600;margin:12px 0 4px}label .muted{font-weight:400}
+.kinds{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;overflow:hidden;
+background:var(--card)}
+.kinds a{padding:6px 16px;font-weight:550;font-size:14px;color:var(--ink);text-decoration:none}
+.kinds a+a{border-left:1px solid var(--line)}.kinds a:hover{background:var(--accent);color:var(--accent-ink)}
+.samples{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px}
+.samples .small{margin:0}
+.step .sh{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
+.sn{color:var(--muted);font-weight:650;font-size:13px;font-variant-numeric:tabular-nums}
+.st{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.sh .muted{font-size:13px;margin-left:auto}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);margin:0 0 10px}
 input,textarea{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);
-background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
-textarea{height:300px;resize:vertical}.row{display:flex;gap:16px}.row>div{flex:1}
-button{margin-top:14px;font:inherit;font-weight:600;padding:9px 18px;border-radius:6px;border:1px solid var(--ink);
-background:var(--ink);color:var(--card);cursor:pointer}
-a{color:inherit}.samples{display:flex;flex-wrap:wrap;gap:8px 24px}
-details{margin-top:10px}summary{cursor:pointer;color:var(--muted)}
+background:var(--card);border:1px solid var(--line);border-radius:var(--radius-s);padding:7px 10px}
+textarea{height:300px;resize:vertical}.row{display:flex;flex-wrap:wrap;gap:0 16px}.row>label{flex:1;min-width:160px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button.primary{font:inherit;font-weight:600;padding:8px 20px;border-radius:var(--radius-s);cursor:pointer;
+border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink)}
+.go{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:2px 0 0}.go p{margin:0}
+details{margin-top:8px;font-size:14px}summary{cursor:pointer;color:var(--accent)}details ul{margin:6px 0;padding-left:18px}
 """
 
 
@@ -183,48 +194,58 @@ def starter_rulebook() -> str:
         return '{"rulebook": {"name": "My rules", "lines": []}}'
 
 
+def top(title: str, sub: str) -> str:
+    return (f"<div class=top><p class=eyebrow>{EYEBROW}</p><h1>{title}</h1>"
+            f"<p class=sub>{sub}</p></div>")
+
+
 def index_page() -> str:
     e = html.escape
     samples = "".join(f"<a href=/sample/{n}>Trade {n[-1]}</a>" for n in SAMPLES)
-    return page("Rulebook grader", f"""
-<h1>Did the trade follow its rules?</h1>
-<p class=muted>Give a Solana buy and its sale, and the rulebook the trade was meant to follow. Each rule is
-graded on Coingecko on-chain bars: followed, not followed, not read, or does not apply.</p>
-<section class=card><p class=lbl>Samples</p><div class=samples>{samples}</div>
-<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p></section>
-<form class=card method=post action=/grade>
-<h2>Grade a trade</h2>
+    return page("Rulebook grader", top("Did the trade follow its rules?",
+                "Give a Solana buy and its sale, and the rulebook the trade was meant to follow. Each rule is "
+                "graded on Coingecko on-chain bars: followed, not followed, not read, or does not apply.") + f"""
+<div class=samples><nav class=kinds aria-label="Sample trades">{samples}</nav>
+<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p></div>
+<form method=post action=/grade>
+<section class="card step"><div class=sh><span class=sn>01</span><span class=st>The trade</span></div>
 <p class="small muted">One buy and one sale of a Solana token, paid in USDC, USDT or SOL (SOL is
 counted in dollars at that minute), the sale no bigger than the buy. The token needs pools Coingecko tracks.</p>
-<label for=buy_sig>Buy transaction signature</label>
-<input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false>
-<label for=sale_sig>Sale transaction signature</label>
-<input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false>
-<div class=row><div><label for=stop>Plan stop <span class=muted>(optional)</span></label>
-<input id=stop name=stop inputmode=decimal></div>
-<div><label for=target>Plan target <span class=muted>(optional)</span></label>
-<input id=target name=target inputmode=decimal></div></div>
-<label for=rulebook>Rulebook <span class=muted>(JSON; edit the numbers and words, or paste your own)</span></label>
-<textarea id=rulebook name=rulebook spellcheck=false>{e(starter_rulebook())}</textarea>
+<label for=buy_sig>Buy transaction signature
+<input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false></label>
+<label for=sale_sig>Sale transaction signature
+<input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false></label>
+<details><summary>Wallet</summary>
+<label for=wallet>Trader's wallet (optional: checks that each swap went the way its box says; never kept)
+<input id=wallet name=wallet autocomplete=off spellcheck=false></label></details></section>
+<section class="card step"><div class=sh><span class=sn>02</span><span class=st>The plan</span>
+<span class=muted>optional</span></div>
+<div class=row><label for=stop>Plan stop (a price)
+<input id=stop name=stop inputmode=decimal></label>
+<label for=target>Plan target (a price)
+<input id=target name=target inputmode=decimal></label></div></section>
+<section class="card step"><div class=sh><span class=sn>03</span><span class=st>The rulebook</span>
+<span class=muted>JSON</span></div>
+<label for=rulebook>Edit the numbers and words, or paste your own
+<textarea id=rulebook name=rulebook spellcheck=false>{e(starter_rulebook())}</textarea></label>
 <details><summary>What a line can check</summary><ul class=small>
 <li><code>rsi</code>: RSI 14 at the buy on <code>5m</code>, <code>1h</code> or <code>4h</code>, with <code>op</code> (&lt; &lt;= &gt; &gt;=) and <code>threshold</code>.</li>
 <li><code>stop</code>: never traded below <code>pct_below_entry</code>% under the buy (or a <code>price</code>; the Plan stop box wins). Add <code>"basis": "daily close"</code> to read UTC daily closes.</li>
 <li><code>target</code>: sold at or above <code>pct_above_entry</code>% over the buy (or a <code>price</code>; the Plan target box wins).</li>
 <li><code>held</code>: hours from buy to sale, with <code>op</code> and <code>hours</code>.</li>
 <li>No <code>kind</code>: the line is shown as not read. Bars cannot settle it, and the grade says so.</li>
-</ul></details>
-<details><summary>Wallet</summary>
-<label for=wallet>Trader's wallet <span class=muted>(optional: checks that each swap went the way its box says; never kept)</span></label>
-<input id=wallet name=wallet autocomplete=off spellcheck=false></details>
-<button type=submit>Grade</button>
-<p class="small muted">A grade takes up to a minute. Signatures and rulebooks are not kept.</p>
+</ul></details></section>
+<div class=go><button type=submit class=primary>Grade →</button>
+<p class="small muted">A grade takes up to a minute. Signatures and rulebooks are not kept.</p></div>
 </form>
-<footer><b>Data by Coingecko API</b> · <a href={SOURCE}>Source</a></footer>""")
+<footer><b>Data by Coingecko API</b> · <a href={SOURCE}>Source</a></footer>{FOOT}""")
 
 
 def error_page(status: int, message: str) -> str:
-    return page("Cannot grade", f"<p class=small><a href=/>← Back</a></p><div class='rc-warn err'>"
-                f"<b>Cannot grade this trade</b><ul><li>{html.escape(message)}</li></ul></div>")
+    return page("Cannot grade", "<p class=back><a href=/>← Back</a></p>"
+                + top("Cannot grade this trade", "Check the signatures and the rulebook, then try again.")
+                + f"<div class='rc-warn err'><b>What went wrong</b><ul><li>{html.escape(message)}</li></ul></div>"
+                + FOOT)
 
 
 # --- the server ---------------------------------------------------------------------------
