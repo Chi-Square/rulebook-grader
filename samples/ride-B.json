@@ -1,0 +1,44 @@
+{
+  "id": "ride-B",
+  "ticker": "MU",
+  "mint": "MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1",
+  "side": "long",
+  "buy": {"at": "2026-11-20T16:11:44Z", "price": 626.6601514278451},
+  "sale": {
+    "at": "2026-11-23T14:48:41Z",
+    "price": 664.1539079969614,
+    "note": "The swap's own price. 640.89 is what reached the trader after the ride's profit split; the split is not a market price and is never checked against bars."
+  },
+  "plan": {"stop": 585, "target": null,
+           "words": "Bounce off the extreme selling from grey swan events. Profit greater than 10%",
+           "written_at": "2026-11-23T15:41:46Z"},
+  "rulebook": {
+    "name": "Ride book · lot 2 (sample)",
+    "written_at": "2026-11-24T14:25:29Z",
+    "stamped_at": "2026-11-24T17:11:59Z",
+    "lines": [
+      {"n": 1, "side": "entry", "words": "CNN Business Fear & Greed Index below 20."},
+      {"n": 2, "side": "entry", "words": "Price is 25-50% below the all-time high (the last 7-week high it fell from)."},
+      {"n": 3, "side": "entry", "words": "Price is below the daily 200MA, and at or below the weekly 200MA."},
+      {"n": 4, "side": "entry", "words": "Price sits 25-50% above the last weekly low and the last daily low."},
+      {"n": 5, "side": "entry", "words": "Mean reversion indicator at or below -2."},
+      {"n": 6, "side": "entry", "kind": "rsi", "frames": ["5m"], "op": "<", "threshold": 30,
+       "note": "The line names no frame; the trader's playback read it on the 5-minute bar, so the grader does too.",
+       "words": "RSI below 30."},
+      {"n": 7, "side": "entry", "words": "At least 6 red candles on the daily."},
+      {"n": 8, "side": "entry", "words": "After-hours or premarket is green before I enter."},
+      {"n": 9, "side": "entry", "words": "The move I need is on the chart before I ride: the target is at least 10% above entry."},
+      {"n": 10, "side": "entry", "kind": "held", "op": ">=", "hours": 24,
+       "words": "Period at least 1 day; never 5- or 30-minute rides."},
+      {"n": 11, "side": "entry", "words": "No new ride on a token within 24 hours of a losing ride on it."},
+      {"n": 12, "side": "entry", "words": "Catalyst and invalidation named in the thesis."},
+      {"n": 1, "side": "exit", "kind": "stop", "basis": "daily close",
+       "words": "Stop: a daily close more than 5% below entry. Exit the whole ride at market."},
+      {"n": 2, "side": "exit", "kind": "target", "price": 689.33,
+       "note": "10% above the buy at 626.66; the plan wrote no target of its own.",
+       "words": "Target: sell half at 10% above entry. The rest runs with the stop moved to entry; sell all as the period end approaches."},
+      {"n": 3, "side": "exit", "words": "Time: with 25% of the period left and the ride not up at least 3%, exit at market."},
+      {"n": 4, "side": "exit", "words": "Give-back: once the ride is up more than 10% and gives back half of that, exit the rest."}
+    ]
+  }
+}

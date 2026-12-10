@@ -1,0 +1,3 @@
+# The grader itself uses only the Python standard library (3.11+).
+# Tests
+pytest

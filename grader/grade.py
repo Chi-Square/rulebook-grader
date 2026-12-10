@@ -1,0 +1,677 @@
+"""Grade one ride against its rulebook.
+
+Four states only: followed ✓ · not followed ✗ · not read ? · does not apply –
+Integrity first: a fill more than 2% outside its bar's range refuses the ride. A rulebook
+stamped after the buy, or a plan written after the sale, is graded all the same, under a
+note saying the trade was not made under those rules.
+
+Every verdict the grader makes is decided on Coingecko on-chain bars: the token's busiest
+USDC pools on Solana, merged per bar. The grader never reads a rule's prose: each line carries
+a `kind` set by hand, and a line without one is not read. A `private` line carries a verdict the
+author's private tool read from data the bars do not hold; it is passed through, marked so, and
+counted apart as "read privately", never as the grader's own.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from grader.coingecko import POOLS, USDC_MINT, Bar, Client, CoingeckoError, merge_pools
+from grader import solana
+
+FOLLOWED, NOT_FOLLOWED, NOT_READ, NA = "followed", "not followed", "not read", "does not apply"
+GLYPH = {FOLLOWED: "✓", NOT_FOLLOWED: "✗", NOT_READ: "?", NA: "–"}
+PRIVATE, READ_PRIVATELY = "private", "read privately"
+PRIVATE_NOTE = " (read by the author's private tool, not by these bars)"
+
+GAP_MAX = 0.02        # a fill more than 2% outside its bar refuses the ride
+PRICE_TOL = 0.0005    # rounding between a fill and its bar's print
+MINUTE = 60           # 1-minute bars: the stop inside the buy's and the sale's 5-minute bars
+BAR = 300             # 5-minute bars: the fills, the stop, the hour holding the buy, RSI on 5m
+HOUR = 3600
+DAY = 24 * HOUR       # UTC days: the daily close a stop line may name
+WARM_HOURS = 250      # hourly bars before the buy: 60+ four-hour bars for RSI
+WARM_M5_HOURS = 24    # 5-minute bars before the buy's hour: 288 bars for RSI on 5m
+RSI_N = 14
+FRAMES = {"5m": BAR, "1h": HOUR, "4h": 4 * HOUR}
+BASES = ("low", "daily close")   # what a stop line reads: the lowest print while held, or each UTC day's close
+OPS = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+OP_WORDS = {"<": "under", "<=": "at most", ">": "over", ">=": "at least"}
+
+CREDIT = {"pro": "Data by Coingecko API", "keyless": "Data by Coingecko API (GeckoTerminal, keyless)"}
+
+
+# --- time ---------------------------------------------------------------------------------
+
+def ts(s: str) -> int:
+    """ISO time to unix seconds. A time with no zone is read as UTC, never as the machine's clock."""
+    d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return int(d.timestamp())
+
+
+def iso(t: int) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def when(t: int) -> str:
+    """Nov 9 07:45 UTC"""
+    d = datetime.fromtimestamp(t, timezone.utc)
+    return f"{d:%b} {d.day} {d:%H:%M} UTC"
+
+
+def day(t: int) -> str:
+    d = datetime.fromtimestamp(t, timezone.utc)
+    return f"{d:%b} {d.day}"
+
+
+def floor(t: int, width: int) -> int:
+    return t - t % width
+
+
+def px(x: float) -> str:
+    return f"{x:,.2f}"
+
+
+# --- market data --------------------------------------------------------------------------
+
+@dataclass
+class Market:
+    source: str                 # "pro" or "keyless": which Coingecko door answered
+    pools: list[dict]           # {"name": "meteora MU / USDC …nYF5"}, busiest first
+    m5: list[list[Bar]]         # per pool, 5-minute bars, buy's hour to the sale's bar
+    h1: list[list[Bar]]         # per pool, hourly bars before the buy's hour
+    m1: list[list[Bar]] | None = None   # per pool, 1-minute bars of edges(); None in an older recording
+
+
+def window(ride: dict) -> tuple[int, int, int, int]:
+    """(5m start, 5m end, 1h start, 1h end) of the bars a ride needs: 5-minute bars from
+    WARM_M5_HOURS before the buy's hour (RSI on 5m) to the sale's bar, hourly bars before it."""
+    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    h0 = floor(buy, HOUR)
+    return h0 - WARM_M5_HOURS * HOUR, floor(sale, BAR), h0 - WARM_HOURS * HOUR, h0 - HOUR
+
+
+def edges(ride: dict) -> list[tuple[int, int]]:
+    """The minutes the stop reads instead of the two fill bars: from the buy's minute to the end
+    of its 5-minute bar, and from the start of the sale's 5-minute bar to the sale's minute. One
+    range when both fills sit in the same 5-minute bar."""
+    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    b5, s5 = floor(buy, BAR), floor(sale, BAR)
+    if b5 == s5:
+        return [(floor(buy, MINUTE), floor(sale, MINUTE))]
+    return [(floor(buy, MINUTE), b5 + BAR - MINUTE), (s5, floor(sale, MINUTE))]
+
+
+def fetch_market(ride: dict, client: Client) -> Market:
+    s5, e5, s1, e1 = window(ride)
+    pools = client.busiest_pools(ride["mint"], n=POOLS, made_by=ride["sale"]["at"])
+    m5 = [client.bars_between(p.address, s5, e5, "minute", 5) for p in pools]
+    h1 = [client.bars_between(p.address, s1, e1, "hour", 1) for p in pools]
+    m1 = [[b for a, z in edges(ride) for b in client.bars_between(p.address, a, z, "minute", 1)]
+          for p in pools]
+    names = [{"name": f"{p.dex} {p.name} …{p.address[-4:]}"} for p in pools]
+    return Market(client.mode, names, m5, h1, m1)
+
+
+def save_market(m: Market, folder: Path) -> None:
+    """Recorded bars for offline grading and tests: pool names only, never a pool address."""
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = lambda per: [[[b.ts, b.open, b.high, b.low, b.close, b.volume] for b in bars] for bars in per]
+    doc = {"source": m.source, "pools": m.pools, "m5": rows(m.m5), "h1": rows(m.h1)}
+    if m.m1 is not None:
+        doc["m1"] = rows(m.m1)
+    (folder / "bars.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
+
+
+def load_market(folder: Path) -> Market:
+    doc = json.loads((folder / "bars.json").read_text())
+    bars = lambda per: [[Bar(int(r[0]), *map(float, r[1:6])) for r in rows] for rows in per]
+    return Market(doc["source"], doc["pools"], bars(doc["m5"]), bars(doc["h1"]),
+                  bars(doc["m1"]) if "m1" in doc else None)
+
+
+# --- measures -----------------------------------------------------------------------------
+
+def bar_at(bars: dict[int, Bar], t: int, width: int = BAR) -> Bar | None:
+    return bars.get(floor(t, width))
+
+
+def fill_check(ride: dict, m5: dict[int, Bar]) -> list[dict]:
+    out = []
+    for what in ("buy", "sale"):
+        f = ride[what]
+        t, price = ts(f["at"]), float(f["price"])
+        c = {"what": what, "at": f["at"], "price": price, "bar": None, "low": None, "high": None,
+             "gap_pct": None, "inside": False, "why": "", "tx": f.get("tx")}
+        b = bar_at(m5, t)
+        if b is None:
+            c["why"] = "no pool traded in that 5-minute bar; not checked"
+        else:
+            c.update(bar=iso(b.ts), low=b.low, high=b.high)
+            if b.low * (1 - PRICE_TOL) <= price <= b.high * (1 + PRICE_TOL):
+                c.update(inside=True, gap_pct=0.0)
+            elif price < b.low:
+                c.update(gap_pct=round((price - b.low) / b.low * 100, 3), why="below the pools' low")
+            else:
+                c.update(gap_pct=round((price - b.high) / b.high * 100, 3), why="above the pools' high")
+        out.append(c)
+    return out
+
+
+def roll(bars: list[Bar], width: int) -> list[Bar]:
+    groups: dict[int, list[Bar]] = {}
+    for b in bars:
+        groups.setdefault(floor(b.ts, width), []).append(b)
+    return [Bar(t, g[0].open, max(b.high for b in g), min(b.low for b in g), g[-1].close,
+                sum(b.volume for b in g)) for t, g in sorted(groups.items())]
+
+
+def rsi(closes: list[float], n: int = RSI_N) -> float | None:
+    """Wilder's RSI on the last close (TradingView's ta.rsi): first averages are plain means of
+    the first n changes, then avg = (avg × (n−1) + new) / n; 100 when the average loss is 0."""
+    if len(closes) <= n:
+        return None
+    d = [b - a for a, b in zip(closes, closes[1:])]
+    up = [max(x, 0.0) for x in d]
+    dn = [max(-x, 0.0) for x in d]
+    ag, al = sum(up[:n]) / n, sum(dn[:n]) / n
+    for k in range(n, len(d)):
+        ag = (ag * (n - 1) + up[k]) / n
+        al = (al * (n - 1) + dn[k]) / n
+    return 100.0 if al == 0 else 100.0 - 100.0 / (1.0 + ag / al)
+
+
+def rsi_at_buy(frame: str, buy: int, h1: list[Bar], m5: list[Bar]) -> float | None:
+    """RSI 14 on `frame` as known at the buy: hourly history before the buy's hour, then the
+    hour holding the buy rebuilt from 5-minute bars up to the buy's own bar, nothing after.
+    A wider bar that would start before the WARM_HOURS window is left out, not rolled short.
+    On 5m: the 5-minute bars of the WARM_M5_HOURS before the buy's hour, up to the buy's own bar."""
+    if frame not in FRAMES:
+        return None
+    cut, h0 = floor(buy, BAR), floor(buy, HOUR)
+    w = FRAMES[frame]
+    if w == BAR:
+        return rsi([b.close for b in m5 if h0 - WARM_M5_HOURS * HOUR <= b.ts <= cut])
+    hours = [b for b in h1 if b.ts < h0] + roll([b for b in m5 if h0 <= b.ts <= cut], HOUR)
+    first = -(-(h0 - WARM_HOURS * HOUR) // w) * w   # the first whole `frame` bar of the window
+    bars = hours if w == HOUR else roll([b for b in hours if b.ts >= first], w)
+    return rsi([b.close for b in bars])
+
+
+def verdict(state: str, evidence: str, **numbers) -> dict:
+    return {"state": state, "evidence": evidence, **numbers}
+
+
+NEEDS = {"stop": (), "target": (), "held": ("op", "hours"), "rsi": ("op", "threshold", "frames")}
+
+
+def _number(x) -> float | None:
+    try:
+        return None if x is None else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bad_line(line: dict) -> str | None:
+    """Why a hand-set line cannot be measured: a missing field, an unknown op or frame, a number
+    that is not one. A line is never allowed to crash the grade; it is not read instead."""
+    kind = line.get("kind")
+    missing = [f for f in NEEDS.get(kind, ()) if line.get(f) in (None, "", [])]
+    if missing:
+        return f"Line is missing {', '.join(missing)}."
+    if "op" in NEEDS.get(kind, ()) and not (isinstance(line["op"], str) and line["op"] in OPS):
+        return f"Op {line['op']!r} is not one of {', '.join(OPS)}."
+    if kind == "held" and _number(line["hours"]) is None:
+        return "Hours is not a number."
+    if kind == "stop" and line.get("basis", "low") not in BASES:
+        return f"Basis {line['basis']!r} is not one of {', '.join(BASES)}."
+    if kind == "rsi":
+        if _number(line["threshold"]) is None:
+            return "Threshold is not a number."
+        frames = line["frames"]
+        if not isinstance(frames, list) or not all(isinstance(f, str) for f in frames):
+            return f"Frames must be a list of names from {', '.join(FRAMES)}."
+        odd = [f for f in frames if f not in FRAMES]
+        if odd:
+            return f"Frame {', '.join(odd)} is not one the grader reads ({', '.join(FRAMES)})."
+    return None
+
+
+def private(line: dict, ride: dict) -> dict:
+    """A line the author's private tool settled from data the bars do not hold: its verdict is
+    carried as given, never checked here. A missing or odd verdict is not read, as any bad kind."""
+    given, ev = line.get("verdict"), line.get("evidence")
+    if line.get("cleared"):
+        return verdict(NOT_READ, f"Not read: {line['cleared']}", private=True)
+    if given not in GLYPH:
+        return verdict(NOT_READ, f"Not read: a private line needs a verdict, one of {', '.join(GLYPH)}.",
+                       private=True)
+    if not (isinstance(ev, str) and ev.strip()):
+        return verdict(NOT_READ, "Not read: a private line needs its evidence.", private=True)
+    if ride.get("side", "long") != "long":
+        return verdict(NA, "Only long rides are graded.", private=True)
+    return verdict(given, ev.strip() + PRIVATE_NOTE, private=True)
+
+
+def measure(line: dict, ride: dict, mk: dict) -> dict:
+    kind = line.get("kind")
+    plan = ride.get("plan") or {}
+    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    if kind is None:
+        return verdict(NOT_READ, "Not measured: bars cannot settle this line.")
+    if kind == PRIVATE:
+        return private(line, ride)
+    if kind not in NEEDS:
+        return verdict(NOT_READ, f"Kind '{kind}' is not one the grader measures.")
+    bad = _bad_line(line)
+    if bad:
+        return verdict(NOT_READ, f"Not measured: {bad}")
+    if ride.get("side", "long") != "long":
+        return verdict(NA, "Only long rides are graded.")
+
+    if kind == "stop":
+        stop = _number(plan.get("stop") if plan.get("stop") is not None else line.get("price"))
+        if stop is None:
+            return verdict(NOT_READ, "No stop was written.")
+        whose = "plan's" if plan.get("stop") is not None else "line's"
+        if line.get("basis", "low") == "daily close":
+            # The UTC days whose close fell while the ride was held: the buy's day through the last
+            # whole day before the sale. A day's close is its last 5-minute print.
+            d0, dz = floor(buy, DAY), floor(sale, DAY)
+            days = roll([b for b in mk["m5_list"] if d0 <= b.ts < dz], DAY)
+            if not days:
+                return verdict(NOT_READ, "No UTC day closed while the ride was held.", stop=float(stop))
+            low = min(days, key=lambda b: b.close)
+            nums = {"close": low.close, "close_on": iso(low.ts)[:10], "stop": float(stop)}
+            if low.close < stop:
+                return verdict(NOT_FOLLOWED, f"Closed {day(low.ts)} (UTC) at {px(low.close)}, below the {whose} stop "
+                                       f"{px(stop)}; the ride was held until {when(sale)}.", **nums)
+            return verdict(FOLLOWED, f"Lowest daily close while held {px(low.close)} on {day(low.ts)} (UTC); "
+                                   f"the {whose} stop was {px(stop)}. {len(days)} day{'s' if len(days) != 1 else ''} closed "
+                                   "while held, each read from its last 5-minute print.", **nums)
+        b5, s5 = floor(buy, BAR), floor(sale, BAR)
+        if mk.get("m1_list") is None:   # an older recording: the two fill bars count whole
+            held = [b for b in mk["m5_list"] if b5 <= b.ts <= s5]
+        else:                           # the fill bars at 1 minute, from the buy to the sale
+            held = [b for b in mk["m5_list"] if b5 < b.ts < s5] + \
+                   [b for b in mk["m1_list"] if floor(buy, MINUTE) <= b.ts <= floor(sale, MINUTE)]
+        if not held:
+            return verdict(NOT_READ, "No pool traded while the ride was held.")
+        low = min(held, key=lambda b: b.low)
+        nums = {"low": low.low, "low_at": iso(low.ts), "stop": float(stop)}
+        if low.low < stop:
+            return verdict(NOT_FOLLOWED, f"Traded at {px(low.low)} on {when(low.ts)}, below the {whose} stop {px(stop)}; "
+                                   f"the ride was held until {when(sale)}.", **nums)
+        return verdict(FOLLOWED, f"Lowest price while held {px(low.low)} on {when(low.ts)}; "
+                               f"the {whose} stop was {px(stop)}.", **nums)
+
+    if kind == "target":
+        target = _number(plan.get("target") if plan.get("target") is not None else line.get("price"))
+        if target is None:
+            return verdict(NOT_READ, "No target was written.")
+        tol = (_number(line.get("tolerance_pct")) or 0) / 100
+        sold = float(ride["sale"]["price"])
+        nums = {"sold": sold, "target": float(target)}
+        state = FOLLOWED if sold >= target * (1 - tol) else NOT_FOLLOWED
+        return verdict(state, f"Sold at {px(sold)}; the target was {px(target)}.", **nums)
+
+    if kind == "held":
+        hours = (sale - buy) / HOUR
+        op, bound = line.get("op", "<="), float(line["hours"])
+        state = FOLLOWED if OPS[op](hours, bound) else NOT_FOLLOWED
+        return verdict(state, f"Held {hours:.1f} hours ({hours / 24:.1f} days); the line asks "
+                              f"{OP_WORDS[op]} {bound:g} hours.", hours=round(hours, 2))
+
+    if kind == "rsi":
+        op, th = line["op"], float(line["threshold"])
+        got = {f: rsi_at_buy(f, buy, mk["h1_list"], mk["m5_list"]) for f in line["frames"]}
+        read = {f: v for f, v in got.items() if v is not None}
+        nums = {"rsi": {f: round(v, 1) for f, v in read.items()}, "op": op, "threshold": th}
+        if not read:
+            return verdict(NOT_READ, "Too few bars before the buy to read RSI 14.", **nums)
+        said = " and ".join(f"on {f} was {v:.1f}" for f, v in read.items())
+        ev = f"RSI {RSI_N} {said} at the buy; the line asks {OP_WORDS[op]} {th:g}."
+        if any(OPS[op](v, th) for v in read.values()):
+            return verdict(FOLLOWED, ev, **nums)
+        if len(read) < len(got):
+            return verdict(NOT_READ, ev + " A named frame could not be read.", **nums)
+        return verdict(NOT_FOLLOWED, ev, **nums)
+
+    return verdict(NOT_READ, f"Kind '{kind}' is not one the grader measures.")  # pragma: no cover
+
+
+# --- the grade ----------------------------------------------------------------------------
+
+def integrity(ride: dict) -> list[str]:
+    """Reasons the ride cannot be graded against this rulebook: a book or plan written late."""
+    why = []
+    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    stamped = (ride.get("rulebook") or {}).get("stamped_at")
+    if stamped and ts(stamped) > buy:
+        why.append(f"The rulebook was stamped {day(ts(stamped))}, after the buy on {day(buy)}.")
+    written = (ride.get("plan") or {}).get("written_at")
+    if written and ts(written) > sale:
+        why.append(f"The plan was written {when(ts(written))}, after the sale at {when(sale)}.")
+    return why
+
+
+def grade(ride: dict, market: Market) -> dict:
+    m5_list, thin5 = merge_pools(market.m5, keep={floor(ts(ride["buy"]["at"]), BAR),
+                                                  floor(ts(ride["sale"]["at"]), BAR)})
+    h1_list, thin1 = merge_pools(market.h1)
+    m1_list, thin_m1 = merge_pools(market.m1) if market.m1 is not None else (None, [])
+    mk = {"m5_list": m5_list, "h1_list": h1_list, "m1_list": m1_list}
+    buy, sale = float(ride["buy"]["price"]), float(ride["sale"]["price"])
+    res = {
+        "id": ride["id"], "ticker": ride["ticker"], "mint": ride["mint"],
+        "buy": ride["buy"], "sale": ride["sale"], "change_pct": round((sale / buy - 1) * 100, 2),
+        "rulebook": {k: ride["rulebook"].get(k) for k in ("name", "stamped_at")},
+        "plan": ride.get("plan"),
+        "data": {"credit": CREDIT[market.source], "pools": [p["name"] for p in market.pools],
+                 "bars": (["1m"] if market.m1 is not None else []) + ["5m", "1h"], "thin_prints": [
+                     {"at": iso(x["ts"]), "pool": market.pools[x["pool"]]["name"], "price": round(x["price"], 2),
+                      "volume_usd": round(x["volume"], 2), "others": round(x["ref"], 2)} for x in thin_m1 + thin5 + thin1]},
+    }
+    fills = fill_check(ride, {b.ts: b for b in m5_list})
+    res["fills"] = fills
+    res["late"] = late = integrity(ride)   # integrity first: reported even when the fills refuse the ride
+    bad = [f for f in fills if f["gap_pct"] is not None and abs(f["gap_pct"]) > GAP_MAX * 100]
+    if bad:
+        res["status"] = "refused"
+        res["refusal"] = [f"The {f['what']} at {px(f['price'])} is {abs(f['gap_pct']):.1f}% {f['why'].split()[0]} "
+                          f"its 5-minute bar ({px(f['low'])}–{px(f['high'])}, {when(ts(f['bar']))}). "
+                          f"A fill is never moved onto the bar." for f in bad]
+        res["lines"] = []
+        return res
+    res["status"] = "graded, rules written after the trade" if late else "graded"
+    res["lines"] = [{"n": l["n"], "side": l["side"], "words": l["words"], "kind": l.get("kind"),
+                     "private": False, **measure(l, ride, mk)} for l in ride["rulebook"]["lines"]]
+    return res
+
+
+# --- output -------------------------------------------------------------------------------
+
+def shown(l: dict) -> str:
+    """The word a line is counted and badged under: a private followed / not followed is
+    "read privately", never the grader's own; a private not read or does not apply stays as it is."""
+    return READ_PRIVATELY if l.get("private") and l["state"] in (FOLLOWED, NOT_FOLLOWED) else l["state"]
+
+
+def counts(lines: list[dict]) -> str:
+    n = {s: sum(shown(l) == s for l in lines) for s in (FOLLOWED, NOT_FOLLOWED, READ_PRIVATELY, NOT_READ, NA)}
+    return " · ".join(f"{k} {s}" for s, k in n.items() if k or s in (FOLLOWED, NOT_FOLLOWED, NOT_READ))
+
+
+def render(r: dict) -> str:
+    out = [header(r)]
+    stamped = r["rulebook"].get("stamped_at")
+    out.append(f"Rulebook: {r['rulebook']['name']}" + (f" · stamped {day(ts(stamped))}" if stamped else ""))
+    out.append("")
+    if r["status"] == "refused":
+        out.append("⚠ Cannot be graded: a fill does not match Coingecko's bars.")
+        out += [f"  {x}" for x in r["refusal"]]
+        out += [f"  Also: {x}" for x in r["late"]]
+    else:
+        if r["late"]:
+            out += [("Note: " if i == 0 else "      ") + x for i, x in enumerate(r["late"])]
+            out.append("      The trade was not made under these rules; the grade shows how it measures against them.")
+            out.append("")
+        for side in ("entry", "exit"):
+            lines = [l for l in r["lines"] if l["side"] == side]
+            if not lines:
+                continue
+            out.append(f"{side.upper()} RULES · {counts(lines)}")
+            for l in lines:
+                words = l["words"] if len(l["words"]) <= 60 else l["words"][:59].rstrip() + "…"
+                out.append(f"  {GLYPH[l['state']]} {l['n']}  {words}")
+                out.append(f"       {l['evidence']}")
+            out.append("")
+    out += data_notes(r)
+    out.append(footer(r))
+    return "\n".join(out)
+
+
+def header(r: dict) -> str:
+    b, s = r["buy"], r["sale"]
+    return (f"{r['ticker']} · {r['id']} · bought {when(ts(b['at']))} at {px(b['price'])} · "
+            f"sold {when(ts(s['at']))} at {px(s['price'])} · {r['change_pct']:+.1f}%")
+
+
+def data_notes(r: dict) -> list[str]:
+    """The fill check and thin prints, one sentence each, for the terminal and the page."""
+    out = []
+    for f in r["fills"]:
+        if f.get("tx") and f["inside"]:
+            out.append(f"Fill check: the {f['what']} at {px(f['price'])}, read on chain from transaction {f['tx']}, "
+                       f"sits inside the pools' 5-minute bar ({px(f['low'])}–{px(f['high'])}, {when(ts(f['bar']))}).")
+        if f["inside"]:
+            continue
+        if f["gap_pct"] is None:
+            out.append(f"Fill check: the {f['what']}"
+                       + (f" (transaction {f['tx']})" if f.get("tx") else "") + f" — {f['why']}.")
+        elif r["status"] != "refused":
+            out.append(f"Fill check: the {f['what']} at {px(f['price'])}"
+                       + (f", read on chain from transaction {f['tx']}," if f.get("tx") else "")
+                       + f" is {abs(f['gap_pct']):.1f}% {f['why']} "
+                       f"({px(f['low'])}–{px(f['high'])}); within the {GAP_MAX * 100:g}% allowed.")
+    for x in r["data"]["thin_prints"]:
+        out.append(f"Thin print left out: {day(ts(x['at']))} {x['at'][11:16]} UTC, {x['pool']} printed "
+                   f"{px(x['price'])} on ${x['volume_usd']:,.0f} while the other pools sat at {px(x['others'])}.")
+    return out
+
+
+def footer(r: dict) -> str:
+    frames = r["data"]["bars"]
+    return (f"{r['data']['credit']} · {len(r['data']['pools'])} Solana pools merged · "
+            f"{', '.join(frames[:-1])} and {frames[-1]} bars")
+
+
+# Page colours: light and dark set the same names; word colours read at 4.5:1 or better on their card.
+PAGE_CSS = """
+:root{--bg:#f0f2f4;--card:#ffffff;--ink:#000000;--muted:#6b7280;--line:#bdbdbd;
+--ok:#447f2e;--up:#447f2e;--down:#e11d48;--warn:#a15c00;--err:#be123c;--warn-bg:#fdf6ef;--err-bg:#fdedf0}
+@media (prefers-color-scheme:dark){:root{--bg:#1e293b;--card:#0f172a;--ink:#e2e8f0;--muted:#94a3b8;
+--line:#334155;--ok:#7bc25e;--up:#7bc25e;--down:#fb7185;--warn:#f0a456;--err:#fb7185;
+--warn-bg:#2a282f;--err-bg:#2b2235}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:880px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:4px 0}h2{font-size:16px;margin:0 0 6px}h2 .muted{font-weight:400}
+.muted{color:var(--muted)}.small{font-size:12.5px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0}
+.trade{display:flex;flex-wrap:wrap;gap:8px 28px}
+.lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);margin:0 0 2px}
+.trade b{font-variant-numeric:tabular-nums}.up{color:var(--up)}.down{color:var(--down)}
+.rc-warn{border:1px solid var(--warn);background:var(--warn-bg);border-radius:6px;padding:8px 10px;margin:14px 0}
+.rc-warn b{color:var(--warn)}.rc-warn ul{margin:4px 0;padding-left:18px}.rc-warn span{font-size:13px;color:var(--muted)}
+.rc-warn.err{border-color:var(--err);background:var(--err-bg)}.rc-warn.err b{color:var(--err)}
+.rc-list{list-style:none;padding:0;margin:4px 0 6px}
+.rc-list li{padding:12px 0 10px;border-top:1px solid var(--line)}
+.rc-top{display:flex;align-items:baseline;gap:8px}
+.rc-n{color:var(--muted);font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;min-width:1.4em}
+.rc-t{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.rc-s{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;color:var(--muted);
+border:1px solid currentColor;border-radius:4px;padding:0 6px}
+.rc-followed .rc-s{color:var(--ok)}.rc-not-followed .rc-s{color:var(--down)}
+.rc-body{margin:4px 0 0 calc(1.4em + 8px);display:grid;gap:3px;font-size:13.5px;overflow-wrap:anywhere;min-width:0}
+.rc-r{font-variant-numeric:tabular-nums}.rc-cc{font-size:13px;color:var(--muted)}
+.checks{margin:0;padding-left:18px}
+footer{margin:14px 0 0;color:var(--muted);font-size:12.5px}footer b{color:var(--ink)}
+"""
+
+STATE_CLASS = {FOLLOWED: "rc-followed", NOT_FOLLOWED: "rc-not-followed", NOT_READ: "rc-not-read", NA: "rc-na",
+               READ_PRIVATELY: "rc-private"}
+
+
+def render_html(r: dict) -> str:
+    """One self-contained page of the grade: no script, no chart, no outside file, no address."""
+    e = html.escape
+    b, s = r["buy"], r["sale"]
+    rb = r["rulebook"]
+    move = "up" if r["change_pct"] >= 0 else "down"
+    body = [f"<h1>{e(r['ticker'])} · {e(r['id'])}: did the trade follow its rules?</h1>",
+            f"<p class=muted>Rulebook: {e(rb['name'] or '')}"
+            + (f" · stamped {e(day(ts(rb['stamped_at'])))}" if rb.get("stamped_at") else "") + "</p>",
+            "<div class='card trade'>"
+            f"<div><p class=lbl>Bought</p><b>{e(px(b['price']))}</b> · {e(when(ts(b['at'])))}</div>"
+            f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>"
+            f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div>"
+            f"<div><p class=lbl>Grade</p><b>{e(r['status'])}</b></div></div>"]
+    if r["status"] == "refused":
+        body.append("<div class='rc-warn err'><b>⚠ Cannot be graded: a fill does not match Coingecko's bars.</b><ul>"
+                    + "".join(f"<li>{e(x)}</li>" for x in r["refusal"])
+                    + "".join(f"<li>Also: {e(x)}</li>" for x in r["late"]) + "</ul></div>")
+    elif r["late"]:
+        body.append("<div class=rc-warn><b>⚠ Note: rules written after the trade</b><ul>"
+                    + "".join(f"<li>{e(x)}</li>" for x in r["late"])
+                    + "</ul><span>The trade was not made under these rules; the grade shows how it measures "
+                    "against them.</span></div>")
+    for side in ("entry", "exit"):
+        lines = [l for l in r["lines"] if l["side"] == side]
+        if not lines:
+            continue
+        body.append(f"<section class=card><h2>{side.capitalize()} rules "
+                    f"<span class=muted>· {e(counts(lines))}</span></h2><ul class=rc-list>")
+        for l in lines:
+            settled = l["state"] in (FOLLOWED, NOT_FOLLOWED) and not l.get("private")
+            body.append(f"<li class={STATE_CLASS[shown(l)]}><div class=rc-top><span class=rc-n>{l['n']}</span>"
+                        f"<span class=rc-t>{e(l['words'])}</span>"
+                        f"<span class=rc-s>{GLYPH[l['state']]} {e(shown(l))}</span></div>"
+                        f"<div class=rc-body><div class={'rc-r' if settled else 'rc-cc'}>{e(l['evidence'])}</div>"
+                        "</div></li>")
+        body.append("</ul></section>")
+    notes = data_notes(r)
+    if notes:
+        body.append("<section class=card><p class=lbl>Data checks</p><ul class=checks>"
+                    + "".join(f"<li>{e(x)}</li>" for x in notes) + "</ul></section>")
+    body.append(f"<footer><b>{e(r['data']['credit'])}</b> · {e(footer(r).split(' · ', 1)[1])}<br>"
+                f"Pools: {e(', '.join(r['data']['pools']))}</footer>")
+    return ("<!DOCTYPE html>\n<html lang=en><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width, initial-scale=1'>"
+            f"<title>{e(r['ticker'])} {e(r['id'])} · rulebook grade</title><style>{PAGE_CSS}</style></head>"
+            f"<body><main>{''.join(body)}</main></body></html>\n")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["from-tx"]:
+        return main_from_tx(argv[1:])
+    ap = argparse.ArgumentParser(prog="python -m grader", description="Grade one ride against its rulebook.")
+    ap.add_argument("ride", type=Path, help="a ride file, e.g. samples/ride-A.json")
+    ap.add_argument("--bars", type=Path, help="grade from recorded bars in this folder (no network)")
+    ap.add_argument("--record", type=Path, help="save the fetched bars to this folder")
+    ap.add_argument("--out", type=Path, default=Path("out"), help="where <id>-verdicts.json and <id>-report.html go")
+    a = ap.parse_args(argv)
+
+    try:
+        ride = json.loads(a.ride.read_text())
+    except (OSError, ValueError) as e:
+        print(f"rulebook-grader: cannot read {a.ride}: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    return run(ride, a, what=str(a.ride))
+
+
+def run(ride: dict, a, what: str) -> int:
+    """Grade a ride (fetched or recorded bars), print it, write verdicts.json and the report."""
+    try:
+        market = load_market(a.bars) if a.bars else fetch_market(ride, Client())
+        if a.record:
+            save_market(market, a.record)
+        r = grade(ride, market)
+    except CoingeckoError as e:
+        print(f"rulebook-grader: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError) as e:  # a ride file that is not one
+        print(f"rulebook-grader: cannot read {what}: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    print(render(r))
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / f"{r['id']}-verdicts.json").write_text(json.dumps(r, indent=2, ensure_ascii=False) + "\n")
+    (a.out / f"{r['id']}-report.html").write_text(render_html(r))
+    print(f"Wrote {a.out / (r['id'] + '-verdicts.json')} and {a.out / (r['id'] + '-report.html')}", file=sys.stderr)
+    return 0
+
+
+def ride_from_tx(a) -> dict:
+    """The ride for `from-tx`: fills from the chain, rulebook and plan from --rulebook and flags."""
+    return ride_from_source(json.loads(a.rulebook.read_text()), a, what=str(a.rulebook))
+
+
+def ride_from_source(src, a, what: str = "the rulebook", rpc=None, client=None) -> dict:
+    """The ride for two signatures: `src` is a parsed rulebook, or a ride file holding one; `a` holds
+    buy_sig, sale_sig, stop, target, plan_written_at, id, ticker, wallet, tx, tx_record and bars.
+    `rpc` and `client` default to the live Solana RPC and Coingecko."""
+    rulebook = src.get("rulebook", src) if isinstance(src, dict) else None
+    if not isinstance(rulebook, dict) or not isinstance(rulebook.get("lines"), list):
+        raise ValueError(f"{what} holds no rulebook (a list of lines, or a ride file with one)")
+    plan = dict(src.get("plan") or {"stop": None, "target": None, "words": None, "written_at": None})
+    for k in ("stop", "target"):
+        if getattr(a, k) is not None:
+            plan[k] = getattr(a, k)
+    if a.plan_written_at:
+        plan["written_at"] = a.plan_written_at
+    if not a.tx and rpc is None:
+        rpc = solana.Rpc()
+    swaps = []
+    for side, sig in (("buy", a.buy_sig), ("sale", a.sale_sig)):
+        solana.check_signature(sig)
+        tx = solana.load_tx(a.tx, side) if a.tx else rpc.transaction(sig)
+        swaps.append(solana.read_swap(tx, side, sig, wallet=a.wallet))
+        if a.tx_record:
+            solana.save_tx(a.tx_record, side, tx, (USDC_MINT, swaps[-1].mint))
+    mint = swaps[0].mint
+    same_ride = "buy" in src and "sale" in src and all(
+        abs(ts(src[k]["at"]) - ts(sw.at)) <= 120 for k, sw in zip(("buy", "sale"), swaps))
+    if not same_ride:   # a private verdict was read for one ride; it says nothing about this one
+        rulebook = {**rulebook, "lines": [
+            {**l, "cleared": "its private verdict was given for another ride; the author's tool has not read this one."}
+            if l.get("kind") == PRIVATE else l for l in rulebook["lines"]]}
+    ticker = a.ticker or (src.get("ticker") if src.get("mint") == mint else None)
+    if not ticker and not a.bars:
+        try:
+            ticker = (client or Client()).token(mint).get("symbol")
+        except CoingeckoError:
+            ticker = None
+    return solana.ride_from_swaps(*swaps, rulebook=rulebook, plan=plan, id=a.id, ticker=ticker)
+
+
+def main_from_tx(argv) -> int:
+    ap = argparse.ArgumentParser(prog="rulebook-grader from-tx",
+                                 description="Grade a ride read from two Solana transaction signatures.")
+    ap.add_argument("buy_sig", help="the buy swap's transaction signature")
+    ap.add_argument("sale_sig", help="the sale swap's transaction signature")
+    ap.add_argument("--rulebook", type=Path, required=True,
+                    help="a rulebook JSON, or a ride file whose rulebook (and plan) to use")
+    ap.add_argument("--stop", type=float, help="the plan's stop price")
+    ap.add_argument("--target", type=float, help="the plan's take-profit price")
+    ap.add_argument("--plan-written-at", help="when the plan was written (ISO time)")
+    ap.add_argument("--id", default="ride", help="the ride's name in the output files")
+    ap.add_argument("--ticker", help="the token's ticker (default: Coingecko's symbol for the mint)")
+    ap.add_argument("--wallet", help="the trader's wallet, to check each swap's direction; never written anywhere")
+    ap.add_argument("--tx", type=Path, help="read the two transactions from this folder (buy.json, sale.json)")
+    ap.add_argument("--tx-record", type=Path, help="save the two transactions here, owners renamed")
+    ap.add_argument("--write", type=Path, help="also save the ride built from the chain to this file")
+    ap.add_argument("--bars", type=Path, help="grade from recorded bars in this folder (no network)")
+    ap.add_argument("--record", type=Path, help="save the fetched bars to this folder")
+    ap.add_argument("--out", type=Path, default=Path("out"), help="where <id>-verdicts.json and <id>-report.html go")
+    a = ap.parse_args(argv)
+    try:
+        ride = ride_from_tx(a)
+    except solana.ChainError as e:
+        print(f"rulebook-grader: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"rulebook-grader: cannot build the ride: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    if a.write:
+        a.write.parent.mkdir(parents=True, exist_ok=True)
+        a.write.write_text(json.dumps(ride, indent=2, ensure_ascii=False) + "\n")
+    return run(ride, a, what="the ride read from chain")
