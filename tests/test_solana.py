@@ -119,12 +119,25 @@ def test_the_fee_payer_need_not_be_the_trader():
     assert s.trader_price is None and "note" not in solana.fill(s)
 
 
-def test_a_counterparty_paid_elsewhere_is_read_from_the_trader_side():
-    """Seen live 2026-12-08: the token's seller and the USDC's receiver were different owners."""
+def test_a_pool_paid_into_another_owner_is_read_without_the_fee():
+    """Seen live 2026-12-08 (BONK): the pool's token and USDC vaults had different owners, and an
+    app took a USDC fee to a third account in the same transaction. The fee stays out of the price."""
     t = tx(BUY_T, [
         ("buyerq", MU, 0, SIZE, 8), ("buyerq", USDC_MINT, BUY_USDC + 444, 0, 6),
-        ("sellerq", MU, SIZE, 0, 8), ("proceedsq", USDC_MINT, 0, BUY_USDC, 6), ("payer", USDC_MINT, 0, 444, 6),
-    ])
+        ("sellerq", MU, SIZE, 0, 8), ("proceedsq", USDC_MINT, 0, BUY_USDC, 6), ("feeq", USDC_MINT, 0, 444, 6),
+    ], payer="buyerq")
+    s = read_swap(t, "buy", SIG_BUY)
+    assert s.basis == "pool"
+    assert s.price == pytest.approx(BUY_USDC / 1e6 / 1.7837)
+    assert s.trader_price == pytest.approx((BUY_USDC + 444) / 1e6 / 1.7837)
+    assert "Read from the pool's side" in solana.fill(s)["note"]
+
+
+def test_with_no_one_else_paid_the_trader_side_is_read():
+    """The money went somewhere no token balance shows (native SOL to a program, say): the
+    trader's own side is all there is, fees included."""
+    t = tx(BUY_T, [("buyerq", MU, 0, SIZE, 8), ("buyerq", USDC_MINT, BUY_USDC + 444, 0, 6),
+                   ("sellerq", MU, SIZE, 0, 8)], payer="buyerq")
     s = read_swap(t, "buy", SIG_BUY)
     assert s.basis == "trader"
     assert s.price == pytest.approx((BUY_USDC + 444) / 1e6 / 1.7837)
@@ -147,7 +160,7 @@ def test_a_failed_transaction_is_refused():
 
 def test_a_transfer_with_no_usdc_is_refused():
     t = tx(BUY_T, [("a", MU, SIZE, 0, 8), ("b", MU, 0, SIZE, 8)])
-    with pytest.raises(ChainError, match="not one token swapped directly against USDC"):
+    with pytest.raises(ChainError, match="not paid in USDC, USDT or SOL"):
         read_swap(t, "buy", SIG_BUY)
 
 
@@ -157,7 +170,91 @@ def test_a_route_through_another_token_is_refused():
         ("pool1", USDC_MINT, 0, BUY_USDC, 6), ("pool1", OTHER, 10**9, 0, 9),
         ("pool2", OTHER, 0, 10**9, 9), ("pool2", MU, SIZE, 0, 8),
     ])
-    with pytest.raises(ChainError, match="not one token swapped directly"):
+    with pytest.raises(ChainError, match="a route through another token"):
+        read_swap(t, "buy", SIG_BUY)
+
+
+SOL = solana.SOL_MINT
+SOL_AT = {"SOL 2026-11-07T19:31:00Z": 160.0}       # dollars a SOL at the buy's minute
+
+
+def sol_buy():
+    """Ride A's buy paid in SOL: 1236.4 dollars is 7.72757 SOL at 160. The trader's wrapped SOL
+    was opened and closed in the transaction, so only the pool's side shows it."""
+    lamports = round(BUY_USDC / 1e6 / 160.0 * 1e9)
+    return tx(BUY_T, [("walletq", MU, 0, SIZE, 8), ("poolq", MU, SIZE, 0, 8),
+                      ("poolq", SOL, 10**12, 10**12 + lamports, 9)], payer="walletq")
+
+
+def test_a_buy_paid_in_sol_is_priced_in_dollars_at_its_minute():
+    s = read_swap(sol_buy(), "buy", SIG_BUY, usd=solana.Prices(known=SOL_AT))
+    assert s.price == pytest.approx(693.211237948089, rel=1e-6)
+    assert s.paid == {"SOL": pytest.approx(BUY_USDC / 1e6 / 160)} and s.rates == {"SOL": 160.0}
+    assert "SOL at 160.00 a SOL" in solana.fill(s)["note"]
+
+
+def test_a_sol_price_is_read_once_from_the_deepest_sol_pool():
+    from grader.coingecko import Bar, Pool
+    calls = []
+
+    class Fake:
+        def best_pool(self, mint, quote):
+            calls.append((mint, quote))
+            return Pool("solpool", "SOL / USDC", "dex", mint, quote, 1e9, "2021-01-01")
+
+        def ohlcv(self, pool, tf, agg, before, limit):
+            assert (pool, tf, agg, limit) == ("solpool", "minute", 1, 1)
+            return [Bar(before, 159, 161, 159, 160, 1)]
+
+    usd = solana.Prices(client=Fake)
+    assert usd(SOL, "2026-11-07T19:31:05Z") == 160.0 and usd(SOL, "2026-11-07T19:31:59Z") == 160.0
+    assert usd(SOL, "2026-11-07T19:32:00Z") == 160.0
+    assert calls == [(SOL, USDC_MINT)] and usd.known["SOL 2026-11-07T19:31:00Z"] == 160.0   # one pool ask
+
+
+def test_a_minute_with_no_sol_bar_is_refused_not_guessed():
+    from grader.coingecko import Bar, Pool
+
+    class Fake:
+        def best_pool(self, mint, quote):
+            return Pool("solpool", "SOL / USDC", "dex", mint, quote, 1e9, "2021-01-01")
+
+        def ohlcv(self, pool, tf, agg, before, limit):
+            return [Bar(before - 240, 150, 151, 149, 150, 1)]     # the last bar is four minutes old
+
+    with pytest.raises(ChainError, match="no SOL/USDC 1-minute bar at 2026-11-07T19:31:00Z"):
+        solana.Prices(client=Fake)(SOL, "2026-11-07T19:31:05Z")
+
+
+def test_sol_itself_is_a_ride_in_sol_priced_in_dollars():
+    """Buy SOL with USDC, sell it back: SOL is the token here, not what the token was paid in."""
+    t = tx(BUY_T, [("walletq", SOL, 0, 10**9, 9), ("walletq", USDC_MINT, 160_000_000, 0, 6),
+                   ("poolq", SOL, 10**12, 10**12 - 10**9, 9), ("poolq", USDC_MINT, 0, 160_000_000, 6)])
+    s = read_swap(t, "buy", SIG_BUY)
+    assert s.mint == SOL and s.price == pytest.approx(160.0) and s.size == 1.0 and s.rates is None
+
+
+def test_a_stray_wrapped_sol_move_never_asks_for_a_sol_price():
+    """A USDC trade through a pool that keeps its vaults under different owners, with some account's
+    wrapped SOL moving too (rent, a fee): the USDC leg is the pool's, and SOL is never priced."""
+    t = tx(BUY_T, [
+        ("buyerq", MU, 0, SIZE, 8), ("buyerq", USDC_MINT, BUY_USDC, 0, 6), ("buyerq", SOL, 5000, 0, 9),
+        ("sellerq", MU, SIZE, 0, 8), ("proceedsq", USDC_MINT, 0, BUY_USDC, 6), ("rentq", SOL, 0, 5000, 9),
+    ], payer="buyerq")
+    s = read_swap(t, "buy", SIG_BUY)                               # no SOL price at hand
+    assert s.basis == "pool" and s.price == pytest.approx(693.211237948089, rel=1e-6)
+    assert s.trader_price is None and s.rates is None
+
+
+def test_sol_with_no_price_at_hand_is_refused():
+    with pytest.raises(ChainError, match="no SOL price is recorded"):
+        read_swap(sol_buy(), "buy", SIG_BUY)
+
+
+def test_a_token_paid_for_with_another_token_is_refused():
+    t = tx(BUY_T, [("walletq", MU, 0, SIZE, 8), ("walletq", OTHER, 10**9, 0, 9),
+                   ("poolq", MU, SIZE, 0, 8), ("poolq", OTHER, 0, 10**9, 9)])
+    with pytest.raises(ChainError, match="not paid in USDC, USDT or SOL"):
         read_swap(t, "buy", SIG_BUY)
 
 

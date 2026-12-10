@@ -365,12 +365,13 @@ class Client:
             raise CoingeckoError(None, f"/networks/{NETWORK}/tokens/{mint}/pools", "no matching pool")
         return max(cands, key=lambda p: p.reserve_usd)
 
-    def busiest_pools(self, mint: str, quote_mint: str = USDC_MINT, n: int = POOLS,
+    def busiest_pools(self, mint: str, quote_mint: str | None = USDC_MINT, n: int = POOLS,
                       made_by: str | None = None) -> list[Pool]:
-        """The n busiest pools (24-hour volume) with the token as base and the given quote,
-        leaving out any created after `made_by` (ISO time). A creation time the API gives as
-        missing or as the epoch counts as old enough."""
-        cands = [p for p in self.pools(mint) if p.base_mint == mint and p.quote_mint == quote_mint]
+        """The n busiest pools (24-hour volume) with the token as base and the given quote (None:
+        any quote; bars are in dollars either way), leaving out any created after `made_by` (ISO
+        time). A creation time the API gives as missing or as the epoch counts as old enough."""
+        cands = [p for p in self.pools(mint)
+                 if p.base_mint == mint and (quote_mint is None or p.quote_mint == quote_mint)]
         if made_by:
             limit = _when(made_by)
             if limit is None:

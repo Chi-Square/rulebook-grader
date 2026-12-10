@@ -17,12 +17,13 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from grader.coingecko import POOLS, USDC_MINT, Bar, Client, CoingeckoError, merge_pools
+from grader.coingecko import POOLS, Bar, Client, CoingeckoError, merge_pools
 from grader import solana
 
 FOLLOWED, NOT_FOLLOWED, NOT_READ, NA = "followed", "not followed", "not read", "does not apply"
@@ -77,7 +78,10 @@ def floor(t: int, width: int) -> int:
 
 
 def px(x: float) -> str:
-    return f"{x:,.2f}"
+    """Two decimals from 1 up; below 1, four significant digits (JUP 0.2038, BONK 0.000001943)."""
+    if x == 0 or not math.isfinite(x) or abs(x) >= 0.99995:
+        return f"{x:,.2f}"
+    return f"{x:.{3 - math.floor(math.log10(abs(x)))}f}"
 
 
 # --- market data --------------------------------------------------------------------------
@@ -112,7 +116,13 @@ def edges(ride: dict) -> list[tuple[int, int]]:
 
 def fetch_market(ride: dict, client: Client) -> Market:
     s5, e5, s1, e1 = window(ride)
-    pools = client.busiest_pools(ride["mint"], n=POOLS, made_by=ride["sale"]["at"])
+    try:
+        pools = client.busiest_pools(ride["mint"], n=POOLS, made_by=ride["sale"]["at"])
+    except CoingeckoError as e:
+        if "no matching pool" not in str(e):
+            raise
+        # No USDC pool: the token's pools against SOL or anything else; bars are in dollars either way.
+        pools = client.busiest_pools(ride["mint"], None, n=POOLS, made_by=ride["sale"]["at"])
     m5 = [client.bars_between(p.address, s5, e5, "minute", 5) for p in pools]
     h1 = [client.bars_between(p.address, s1, e1, "hour", 1) for p in pools]
     m1 = [[b for a, z in edges(ride) for b in client.bars_between(p.address, a, z, "minute", 1)]
@@ -151,6 +161,8 @@ def fill_check(ride: dict, m5: dict[int, Bar]) -> list[dict]:
         t, price = ts(f["at"]), float(f["price"])
         c = {"what": what, "at": f["at"], "price": price, "bar": None, "low": None, "high": None,
              "gap_pct": None, "inside": False, "why": "", "tx": f.get("tx")}
+        if f.get("note"):
+            c["note"] = f["note"]
         b = bar_at(m5, t)
         if b is None:
             c["why"] = "no pool traded in that 5-minute bar; not checked"
@@ -211,6 +223,7 @@ def verdict(state: str, evidence: str, **numbers) -> dict:
 
 
 NEEDS = {"stop": (), "target": (), "held": ("op", "hours"), "rsi": ("op", "threshold", "frames")}
+PCT = {"stop": "pct_below_entry", "target": "pct_above_entry"}   # a level set from the buy, for any token
 
 
 def _number(x) -> float | None:
@@ -231,6 +244,10 @@ def _bad_line(line: dict) -> str | None:
         return f"Op {line['op']!r} is not one of {', '.join(OPS)}."
     if kind == "held" and _number(line["hours"]) is None:
         return "Hours is not a number."
+    if kind in PCT and line.get(PCT[kind]) is not None and not (_number(line[PCT[kind]]) or 0) > 0:
+        return f"{PCT[kind]} must be a number over 0."
+    if kind == "stop" and line.get("pct_below_entry") is not None and _number(line["pct_below_entry"]) >= 100:
+        return "pct_below_entry must be under 100: a stop at or below zero can never be hit."
     if kind == "stop" and line.get("basis", "low") not in BASES:
         return f"Basis {line['basis']!r} is not one of {', '.join(BASES)}."
     if kind == "rsi":
@@ -261,7 +278,30 @@ def private(line: dict, ride: dict) -> dict:
     return verdict(given, ev.strip() + PRIVATE_NOTE, private=True)
 
 
+def level(line: dict, plan: dict, kind: str, entry: float) -> tuple[float | None, str, str]:
+    """A stop or target: the plan's, else the line's price, else the line's percent from the buy.
+    Returns (price, whose, how it was set: said after the evidence when it came from a percent)."""
+    if plan.get(kind) is not None:
+        return _number(plan[kind]), "plan's", ""
+    if line.get("price") is not None:
+        return _number(line["price"]), "line's", ""
+    pct = _number(line.get(PCT[kind]))
+    if pct is None:
+        return None, "", ""
+    where = "below" if kind == "stop" else "above"
+    price = entry * (1 - pct / 100) if kind == "stop" else entry * (1 + pct / 100)
+    return price, "line's", f" The line's {kind} is {pct:g}% {where} the buy at {px(entry)}."
+
+
 def measure(line: dict, ride: dict, mk: dict) -> dict:
+    v = _measure(line, ride, mk)
+    if line.get("kind") in PCT and v["state"] in (FOLLOWED, NOT_FOLLOWED):
+        _, _, how = level(line, ride.get("plan") or {}, line["kind"], float(ride["buy"]["price"]))
+        v["evidence"] += how
+    return v
+
+
+def _measure(line: dict, ride: dict, mk: dict) -> dict:
     kind = line.get("kind")
     plan = ride.get("plan") or {}
     buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
@@ -278,10 +318,9 @@ def measure(line: dict, ride: dict, mk: dict) -> dict:
         return verdict(NA, "Only long rides are graded.")
 
     if kind == "stop":
-        stop = _number(plan.get("stop") if plan.get("stop") is not None else line.get("price"))
+        stop, whose, _ = level(line, plan, "stop", float(ride["buy"]["price"]))
         if stop is None:
             return verdict(NOT_READ, "No stop was written.")
-        whose = "plan's" if plan.get("stop") is not None else "line's"
         if line.get("basis", "low") == "daily close":
             # The UTC days whose close fell while the ride was held: the buy's day through the last
             # whole day before the sale. A day's close is its last 5-minute print.
@@ -314,7 +353,7 @@ def measure(line: dict, ride: dict, mk: dict) -> dict:
                                f"the {whose} stop was {px(stop)}.", **nums)
 
     if kind == "target":
-        target = _number(plan.get("target") if plan.get("target") is not None else line.get("price"))
+        target, _, _ = level(line, plan, "target", float(ride["buy"]["price"]))
         if target is None:
             return verdict(NOT_READ, "No target was written.")
         tol = (_number(line.get("tolerance_pct")) or 0) / 100
@@ -452,6 +491,8 @@ def data_notes(r: dict) -> list[str]:
         if f.get("tx") and f["inside"]:
             out.append(f"Fill check: the {f['what']} at {px(f['price'])}, read on chain from transaction {f['tx']}, "
                        f"sits inside the pools' 5-minute bar ({px(f['low'])}–{px(f['high'])}, {when(ts(f['bar']))}).")
+        if f.get("note") and r["status"] != "refused":
+            out.append(f"The {f['what']}'s price: {f['note']}")
         if f["inside"]:
             continue
         if f["gap_pct"] is None:
@@ -620,13 +661,18 @@ def ride_from_source(src, a, what: str = "the rulebook", rpc=None, client=None) 
         plan["written_at"] = a.plan_written_at
     if not a.tx and rpc is None:
         rpc = solana.Rpc()
+    # SOL is priced from Coingecko at the swap's minute; offline, from the prices recorded with the txs.
+    usd = solana.Prices(client=None if a.tx and client is None else (client or Client),
+                        known=solana.load_prices(a.tx) if a.tx else None)
     swaps = []
     for side, sig in (("buy", a.buy_sig), ("sale", a.sale_sig)):
         solana.check_signature(sig)
         tx = solana.load_tx(a.tx, side) if a.tx else rpc.transaction(sig)
-        swaps.append(solana.read_swap(tx, side, sig, wallet=a.wallet))
+        swaps.append(solana.read_swap(tx, side, sig, wallet=a.wallet, usd=usd))
         if a.tx_record:
-            solana.save_tx(a.tx_record, side, tx, (USDC_MINT, swaps[-1].mint))
+            solana.save_tx(a.tx_record, side, tx, solana.QUOTES + (swaps[-1].mint,))
+    if a.tx_record:
+        solana.save_prices(a.tx_record, usd.known)
     mint = swaps[0].mint
     same_ride = "buy" in src and "sale" in src and all(
         abs(ts(src[k]["at"]) - ts(sw.at)) <= 120 for k, sw in zip(("buy", "sale"), swaps))
@@ -665,7 +711,7 @@ def main_from_tx(argv) -> int:
     a = ap.parse_args(argv)
     try:
         ride = ride_from_tx(a)
-    except solana.ChainError as e:
+    except (solana.ChainError, CoingeckoError) as e:
         print(f"rulebook-grader: {e}", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError) as e:

@@ -620,3 +620,93 @@ def test_ride_c_stop_is_the_lines_own_5_percent_on_daily_closes():
 def test_ride_c_held_three_days():
     v = line(grade(RIDE_C, MARKET_C), "entry", 6)
     assert v["state"] == FOLLOWED and v["hours"] == pytest.approx(71.34, abs=0.01)
+
+
+def test_prices_under_one_keep_four_significant_digits():
+    """A cheap token's fills must not print as 0.00 (seen live on BONK and JUP, 2026-12-10)."""
+    from grader.grade import px
+    assert px(758.6) == "758.60"
+    assert px(1234.5) == "1,234.50"
+    assert px(1.0) == "1.00"
+    assert px(0.20381) == "0.2038"
+    assert px(0.0000019425) == "0.000001943"
+    assert px(0) == "0.00"
+
+
+# --- the starter rulebook: levels set as a percent from the buy, for any token ---------------
+
+STARTER = json.loads((ROOT / "samples" / "starter-rulebook.json").read_text())["rulebook"]
+
+
+def _starter_on_c(**plan):
+    r = copy.deepcopy(RIDE_C)
+    r["rulebook"] = copy.deepcopy(STARTER)
+    r["plan"] = {"stop": None, "target": None, "words": None, "written_at": None, **plan}
+    return r
+
+
+def test_the_starter_rulebook_grades_ride_c_on_bars_alone():
+    g = grade(_starter_on_c(), MARKET_C)
+    states = {(l["side"], l["n"]): l["state"] for l in g["lines"]}
+    assert states == {("entry", 1): NOT_FOLLOWED, ("entry", 2): NOT_READ,
+                      ("exit", 1): NOT_FOLLOWED, ("exit", 2): NOT_FOLLOWED, ("exit", 3): FOLLOWED}
+
+
+def test_a_stop_set_as_a_percent_below_the_buy():
+    v = line(grade(_starter_on_c(), MARKET_C), "exit", 1)
+    assert v["stop"] == pytest.approx(RIDE_C["buy"]["price"] * 0.95)
+    assert v["evidence"].endswith("The line's stop is 5% below the buy at 140.16.")
+
+
+def test_a_target_set_as_a_percent_above_the_buy():
+    v = line(grade(_starter_on_c(), MARKET_C), "exit", 2)
+    assert v["target"] == pytest.approx(RIDE_C["buy"]["price"] * 1.10)
+    assert "the target was 154.18. The line's target is 10% above the buy at 140.16." in v["evidence"]
+
+
+def test_the_plan_box_wins_over_the_lines_percent():
+    v = line(grade(_starter_on_c(stop=100), MARKET_C), "exit", 1)
+    assert v["state"] == FOLLOWED and v["stop"] == 100 and "plan's stop" in v["evidence"]
+    assert "%" not in v["evidence"]
+
+
+def test_a_percent_that_is_not_a_positive_number_is_not_read():
+    for bad in ("five", 0, -5):
+        r = _starter_on_c()
+        next(l for l in r["rulebook"]["lines"] if l["side"] == "exit" and l["n"] == 1)["pct_below_entry"] = bad
+        v = line(grade(r, MARKET_C), "exit", 1)
+        assert v["state"] == NOT_READ and "pct_below_entry must be a number over 0" in v["evidence"]
+
+
+def test_a_stop_percent_of_100_or_more_is_not_read():
+    r = _starter_on_c(stop=None)
+    r["rulebook"]["lines"][2]["pct_below_entry"] = 150
+    v = line(grade(r, MARKET_C), "exit", 1)
+    assert v["state"] == NOT_READ and "under 100" in v["evidence"]
+
+
+def test_prices_that_are_not_numbers_still_print():
+    from grader.grade import px
+    assert px(float("nan")) == "nan" and px(float("inf")) == "inf" and px(0.99995) == "1.00"
+
+
+def test_a_token_with_no_usdc_pool_is_graded_on_its_other_pools():
+    """Paid in SOL, and only SOL pools: bars come in dollars, so any quote will do."""
+    from grader.coingecko import CoingeckoError, Pool
+    from grader.grade import fetch_market
+    asked = []
+
+    class Fake:
+        mode = "fake"
+
+        def busiest_pools(self, mint, quote_mint="usdc", n=3, made_by=None):
+            asked.append(quote_mint)
+            if quote_mint is not None:
+                raise CoingeckoError(None, "/pools", "no matching pool")
+            return [Pool("solpoolq", "TOKEN / SOL", "dex", mint, "sol", 1e6, "2021-01-01")]
+
+        def bars_between(self, pool, start, end, timeframe="minute", aggregate=1):
+            return []
+
+    m = fetch_market(RIDE_C, Fake())
+    assert asked == ["usdc", None] and m.pools == [{"name": "dex TOKEN / SOL …oolq"}]

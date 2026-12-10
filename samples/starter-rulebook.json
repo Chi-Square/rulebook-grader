@@ -1,0 +1,17 @@
+{
+  "rulebook": {
+    "name": "My rules",
+    "lines": [
+      {"n": 1, "side": "entry", "kind": "rsi", "frames": ["1h"], "op": "<", "threshold": 40,
+       "words": "Buy only when the 1-hour RSI is under 40."},
+      {"n": 2, "side": "entry",
+       "words": "Only buy a token I have researched."},
+      {"n": 1, "side": "exit", "kind": "stop", "pct_below_entry": 5,
+       "words": "Sell before the price trades 5% below my buy."},
+      {"n": 2, "side": "exit", "kind": "target", "pct_above_entry": 10,
+       "words": "Take profit at 10% above my buy."},
+      {"n": 3, "side": "exit", "kind": "held", "op": ">=", "hours": 24,
+       "words": "Hold at least a day; no quick flips."}
+    ]
+  }
+}

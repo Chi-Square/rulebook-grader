@@ -175,11 +175,11 @@ def page(title: str, body: str) -> str:
 
 @lru_cache(maxsize=1)
 def starter_rulebook() -> str:
-    """Ride A's rulebook, for the box: an example to edit, not a requirement."""
+    """A short rulebook for the box, made only of lines the bars settle on any token (and one they
+    cannot, to show "not read"): an example to edit, not a requirement."""
     try:
-        ride = json.loads((ROOT / "samples" / "ride-A.json").read_text())
-        return json.dumps({"rulebook": ride["rulebook"]}, indent=2, ensure_ascii=False)
-    except (OSError, ValueError, KeyError):
+        return (ROOT / "samples" / "starter-rulebook.json").read_text().strip()
+    except OSError:
         return '{"rulebook": {"name": "My rules", "lines": []}}'
 
 
@@ -194,6 +194,8 @@ graded on Coingecko on-chain bars: followed, not followed, not read, or does not
 <p class="small muted">Three real rides, graded from recorded bars. Ride C's rulebook was stamped before the buy.</p></section>
 <form class=card method=post action=/grade>
 <h2>Grade a ride</h2>
+<p class="small muted">One buy and one sale of a Solana token, paid in USDC, USDT or SOL (SOL is
+counted in dollars at that minute), the sale no bigger than the buy. The token needs pools Coingecko tracks.</p>
 <label for=buy_sig>Buy transaction signature</label>
 <input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false>
 <label for=sale_sig>Sale transaction signature</label>
@@ -202,8 +204,15 @@ graded on Coingecko on-chain bars: followed, not followed, not read, or does not
 <input id=stop name=stop inputmode=decimal></div>
 <div><label for=target>Plan target <span class=muted>(optional)</span></label>
 <input id=target name=target inputmode=decimal></div></div>
-<label for=rulebook>Rulebook <span class=muted>(JSON; sample ride A's rulebook to start from)</span></label>
+<label for=rulebook>Rulebook <span class=muted>(JSON; edit the numbers and words, or paste your own)</span></label>
 <textarea id=rulebook name=rulebook spellcheck=false>{e(starter_rulebook())}</textarea>
+<details><summary>What a line can check</summary><ul class=small>
+<li><code>rsi</code>: RSI 14 at the buy on <code>5m</code>, <code>1h</code> or <code>4h</code>, with <code>op</code> (&lt; &lt;= &gt; &gt;=) and <code>threshold</code>.</li>
+<li><code>stop</code>: never traded below <code>pct_below_entry</code>% under the buy (or a <code>price</code>; the Plan stop box wins). Add <code>"basis": "daily close"</code> to read UTC daily closes.</li>
+<li><code>target</code>: sold at or above <code>pct_above_entry</code>% over the buy (or a <code>price</code>; the Plan target box wins).</li>
+<li><code>held</code>: hours from buy to sale, with <code>op</code> and <code>hours</code>.</li>
+<li>No <code>kind</code>: the line is shown as not read. Bars cannot settle it, and the grade says so.</li>
+</ul></details>
 <details><summary>Wallet</summary>
 <label for=wallet>Trader's wallet <span class=muted>(optional: checks that each swap went the way its box says; never kept)</span></label>
 <input id=wallet name=wallet autocomplete=off spellcheck=false></details>

@@ -108,7 +108,8 @@ All prices come from Coingecko's on-chain endpoints for the Solana network. The 
 kinds of calls:
 
 1. **`/networks/solana/tokens/{mint}/pools`** finds the token's pools. The grader keeps the three
-   busiest pools quoted in USDC, leaving out any pool created after the sale.
+   busiest pools quoted in USDC (any quote, SOL included, when it has none), leaving out any pool
+   created after the sale. Bars are asked for in dollars, so the pool's quote does not change them.
 2. **`/networks/solana/pools/{pool}/ohlcv/{timeframe}`** fetches price bars from each of those pools:
    - **5-minute bars** cover the 24 hours before the buy and the whole hold. They give RSI 14 on
      5m, the lowest price while the trade was open (the stop line), each UTC day's close when a
@@ -136,11 +137,15 @@ report and every picture below say **Data by Coingecko API**.
 
 A ride can be read from the chain: `rulebook-grader from-tx` takes two transaction signatures and
 asks Solana JSON-RPC (`getTransaction`, parsed) for each. The swap's price is read from its
-counterparty's token balance changes: on a buy, the owners that gave the token and the USDC they
-took in. A fee or a profit split paid in USDC inside the same transaction moves no token, so it
-never touches the price, and the trader's wallet is never needed (a relayer or executor may sign).
+counterparty's token balance changes: on a buy, the owners that gave the token and what they took
+in. A trade paid in USDC or USDT counts at a dollar; one paid in SOL (a route through SOL is one
+swap) is turned into dollars at the SOL/USDC pool's 1-minute bar for that minute on Coingecko, and
+the report says so. What you paid in does not matter; the question is whether you followed your
+rules. A fee or a profit split paid inside the same transaction moves no token, so it never touches
+the price, and the trader's wallet is never needed (a relayer or executor may sign).
 Those on-chain prices are then checked against Coingecko's bars for the same five minutes before
-any line is graded. A failed transaction, a route through another token, two different tokens,
+any line is graded. A failed transaction, a token paid for with a token other than USDC, USDT or
+SOL, a route through another token, two different tokens,
 a sale larger than its buy, or a buy after its sale is refused, never guessed.
 
 Rides A and B are in MU, the token Coingecko lists as *Micron Technology - Backpack Securities*:

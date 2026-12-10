@@ -17,6 +17,8 @@ ALLOWED_ADDRESSES = {
     "MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1",  # MU xStock mint (public token address)
     "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",  # NVDA xStock mint (public token address, ride C)
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC mint
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT mint
+    "So11111111111111111111111111111111111111112",  # wrapped SOL mint
 }
 
 UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
