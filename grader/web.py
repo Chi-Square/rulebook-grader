@@ -174,6 +174,7 @@ background:var(--card)}
 .kinds a+a{border-left:1px solid var(--line)}.kinds a:hover{background:var(--accent);color:var(--accent-ink)}
 .can{border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:0 0 12px;font-size:14px}
 .can p{margin:4px 0}.can .muted{font-size:13px}
+.try{font-weight:600}.filled{border:1px solid var(--accent);border-radius:8px;padding:8px 12px;font-size:14px;margin:0 0 10px}
 .samples{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px}
 .samples .small{margin:0}
 .step .sh{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
@@ -214,15 +215,31 @@ def top(title: str, sub: str) -> str:
             f"<p class=sub>{sub}</p></div>")
 
 
-def index_page() -> str:
+def live_pair() -> tuple[str, str] | None:
+    """A real buy and sale the page offers to fill in (TRY_BUY_SIG, TRY_SALE_SIG), so a visitor
+    without trades of their own can grade one live. Kept out of the repo: set where the site runs."""
+    try:
+        pair = tuple(solana.check_signature(os.environ.get(v, "")) for v in ("TRY_BUY_SIG", "TRY_SALE_SIG"))
+    except solana.ChainError:
+        return None
+    return pair
+
+
+def index_page(fill: tuple[str, str] | None = None) -> str:
+    """The form; `fill` puts a buy and a sale signature in its boxes."""
     e = html.escape
     samples = "".join(f"<a href=/sample/{n}>Trade {n[-1]}</a>" for n in SAMPLES)
+    try_it = "<a class=try href=/try>Try a live trade →</a>" if live_pair() else ""
+    buy_v, sale_v = (f" value={e(fill[0])}", f" value={e(fill[1])}") if fill else ("", "")
+    filled = ("<p class=filled>Filled with a real trade on Solana, its buy and its sale. Press "
+              "<b>Grade →</b> below to read it live from Solana and Coingecko.</p>") if fill else ""
     return page("Rulebook grader", top("Did the trade follow its rules?",
                 "Give a Solana trade (a swap bought and sold, or a Jupiter Perps long opened and closed) and "
                 "the rulebook it was meant to follow. Each rule is graded on Coingecko on-chain bars: "
                 "followed, not followed, not read, or does not apply.") + f"""
 <div class=samples><nav class=kinds aria-label="Sample trades">{samples}</nav>
-<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p></div>
+<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p>
+{try_it}</div>
 <form method=post action=/grade>
 <section class="card step"><div class=sh><span class=sn>01</span><span class=st>The trade</span></div>
 <div class=can><p><b>Grades two kinds of trade</b></p>
@@ -231,11 +248,20 @@ needs pools Coingecko tracks.</p>
 <p><b>Jupiter Perps long.</b> SOL, ETH or BTC: paste the transaction that opened the position as the
 buy and the one that closed it as the sale (a stop-loss or take-profit close counts).</p>
 <p class=muted>Not graded: shorts, other perps apps, lending, liquidity, transfers.
-<a href=#trades>Full list</a></p></div>
-<label for=buy_sig>Buy transaction signature (perps: the open)
-<input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false></label>
+Full list under <i>Which trades can be graded</i>, below the boxes.</p></div>
+{filled}<label for=buy_sig>Buy transaction signature (perps: the open)
+<input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false{buy_v}></label>
 <label for=sale_sig>Sale transaction signature (perps: the close)
-<input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false></label>
+<input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false{sale_v}></label>
+<details><summary>Where to find a signature</summary>
+<ul class=small>
+<li><b>Phantom or Solflare:</b> open Activity, tap the trade, then <i>View on Solscan</i>. The signature
+is the long code after <code>/tx/</code> in the address bar.</li>
+<li><b>Jupiter:</b> open your trade history (perps: the position's history), and press the link
+beside the trade; it opens Solscan on the transaction.</li>
+<li><b>Solscan:</b> search your wallet address, find the trade under Transactions, and copy its signature.</li>
+<li>A signature is 87 or 88 letters and digits. The buy goes in the first box, the sale in the second.</li>
+</ul></details>
 <details id=trades><summary>Which trades can be graded</summary>
 <p class=small><b>Can be graded:</b></p><ul class=small>
 <li>One buy and one later sale of the same Solana token, the sale no bigger than the buy.</li>
@@ -401,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/":
             self.send(200, index_page(), cache=True)
+        elif path == "/try" and live_pair():
+            self.send(200, index_page(live_pair()))
         elif path == "/health":
             self.send(200, f"ok {Client().mode}\n", "text/plain; charset=utf-8")
         elif path.startswith("/sample/") and path[8:] in SAMPLES:

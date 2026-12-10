@@ -108,6 +108,23 @@ def test_index_has_the_form_the_samples_and_no_script(server):
     assert "default-src 'none'" in headers["Content-Security-Policy"]
 
 
+def test_try_fills_a_live_pair_only_when_one_is_set(server, monkeypatch):
+    monkeypatch.delenv("TRY_BUY_SIG", raising=False)
+    monkeypatch.delenv("TRY_SALE_SIG", raising=False)
+    url = server()
+    assert "/try" not in get(url + "/")[1]
+    assert get(url + "/try")[0] == 404
+    monkeypatch.setenv("TRY_BUY_SIG", SIG_BUY)
+    monkeypatch.setenv("TRY_SALE_SIG", "not a signature")
+    assert get(url + "/try")[0] == 404                      # a bad pair is never offered
+    monkeypatch.setenv("TRY_SALE_SIG", SIG_SALE)
+    assert "href=/try>Try a live trade" in get(url + "/")[1]
+    status, body, headers = get(url + "/try")
+    assert status == 200 and f"value={SIG_BUY}" in body and f"value={SIG_SALE}" in body
+    assert "Filled with a real trade" in body and headers["Cache-Control"] == "no-store"
+    assert "value=" not in get(url + "/")[1].split("name=rulebook")[0]   # the plain form stays empty
+
+
 def test_samples_grade_offline(server):
     url = server()
     status, body, _ = get(url + "/sample/ride-A")

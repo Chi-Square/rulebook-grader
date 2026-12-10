@@ -4,6 +4,12 @@
 
 **Live:** https://rulebook-grader.fly.dev (three sample trades one click away, or grade your own from two Solana signatures)
 
+No trades of your own? Press **Try a live trade →** on the page: it fills both boxes with the
+author's own Jupiter Perps SOL long (opened, then closed by its stop), and **Grade →** reads it live from
+Solana and Coingecko. The page's *Where to find a signature* shows how to get your own from Phantom,
+Jupiter or Solscan. (The pair is set on the server, `TRY_BUY_SIG` and `TRY_SALE_SIG`, not kept in
+this repo.)
+
 **What it grades:**
 
 | Trade | Paste as the buy | Paste as the sale |
