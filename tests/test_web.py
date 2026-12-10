@@ -110,7 +110,7 @@ def test_index_has_the_form_the_samples_and_no_script(server):
 def test_samples_grade_offline(server):
     url = server()
     status, body, _ = get(url + "/sample/ride-A")
-    assert status == 200 and "MU · ride-A" in body and "← Grade another ride" in body
+    assert status == 200 and "MU · ride-A" in body and "← Grade another trade" in body
     status, body, _ = get(url + "/sample/ride-B")
     assert status == 200 and "1 followed · 1 not followed · 10 not read" in body
     assert "action=/sample/ride-B/live" in body
@@ -146,8 +146,8 @@ def test_a_sample_regrades_on_live_bars(server, tmp_path, monkeypatch):
 def test_grade_reads_the_chain_and_the_cached_bars(server, cache):
     status, body = post(server() + "/grade", form())
     assert status == 200, body
-    assert "MU · your-ride" in body and "693.21" in body and "758.60" in body
-    assert "← Grade another ride" in body
+    assert "MU · your-trade" in body and "693.21" in body and "758.60" in body
+    assert "← Grade another trade" in body
     assert SIG_BUY not in body and SIG_SALE not in body       # only the tails
     assert f"…{SIG_BUY[-8:]}" in body
 
@@ -157,7 +157,7 @@ def test_grade_fetches_once_then_uses_the_cache(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(web, "fetch_market", lambda ride, client: calls.append(1) or load_market(FIX_A))
     for _ in range(2):
-        assert "MU · your-ride" in web.grade_form(form(), rpc=FakeRpc(), client=FakeClient())
+        assert "MU · your-trade" in web.grade_form(form(), rpc=FakeRpc(), client=FakeClient())
     assert len(calls) == 1
     (entry,) = (tmp_path / "cache").iterdir()
     assert SIG_BUY not in entry.name and len(entry.name) == 32

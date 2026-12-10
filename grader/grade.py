@@ -699,7 +699,7 @@ def main_from_tx(argv) -> int:
     ap.add_argument("--stop", type=float, help="the plan's stop price")
     ap.add_argument("--target", type=float, help="the plan's take-profit price")
     ap.add_argument("--plan-written-at", help="when the plan was written (ISO time)")
-    ap.add_argument("--id", default="ride", help="the ride's name in the output files")
+    ap.add_argument("--id", default="trade", help="the trade's name in the output files")
     ap.add_argument("--ticker", help="the token's ticker (default: Coingecko's symbol for the mint)")
     ap.add_argument("--wallet", help="the trader's wallet, to check each swap's direction; never written anywhere")
     ap.add_argument("--tx", type=Path, help="read the two transactions from this folder (buy.json, sale.json)")

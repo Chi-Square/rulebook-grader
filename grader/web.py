@@ -5,7 +5,7 @@ Standard library only (http.server), no script on any page. Run it with
     python -m grader.web            # http://localhost:8000
 
 Routes
-    GET  /                  the form, and the two sample rides
+    GET  /                  the form, and the three sample trades
     GET  /sample/ride-A     a sample graded from recorded bars (no network)
     POST /sample/ride-A/live    the same sample on bars fetched from Coingecko now
     POST /grade             fills read on chain, bars fetched from Coingecko, the report
@@ -99,7 +99,7 @@ def grade_form(form: dict, rpc=None, client=None) -> str:
     except ValueError as e:
         raise ValueError(f"the rulebook box is not JSON ({e.msg}, line {e.lineno} column {e.colno})") from None
     a = SimpleNamespace(buy_sig=buy, sale_sig=sale, stop=number(form, "stop"), target=number(form, "target"),
-                        plan_written_at=None, id="your-ride", ticker=None,
+                        plan_written_at=None, id="your-trade", ticker=None,
                         wallet=form.get("wallet", "").strip() or None, tx=None, tx_record=None, bars=None)
     client = client or Client()
     ride = ride_from_source(src, a, what="the rulebook box", rpc=rpc, client=client)
@@ -137,7 +137,7 @@ TOP_CSS = ("a{color:inherit}.again{display:inline}.again button{font:inherit;fon
 
 
 def with_back(page: str, note: str = "", extra: str = "") -> str:
-    top = ("<p class=small><a href=/>← Grade another ride</a>"
+    top = ("<p class=small><a href=/>← Grade another trade</a>"
            + (f" · <span class=muted>{html.escape(note)}</span>" if note else "")
            + (f" · {extra}" if extra else "") + "</p>")
     return page.replace("</style>", TOP_CSS + "</style>", 1).replace("<main>", "<main>" + top, 1)
@@ -185,15 +185,15 @@ def starter_rulebook() -> str:
 
 def index_page() -> str:
     e = html.escape
-    samples = "".join(f"<a href=/sample/{n}>{n}</a>" for n in SAMPLES)
+    samples = "".join(f"<a href=/sample/{n}>Trade {n[-1]}</a>" for n in SAMPLES)
     return page("Rulebook grader", f"""
 <h1>Did the trade follow its rules?</h1>
 <p class=muted>Give a Solana buy and its sale, and the rulebook the trade was meant to follow. Each rule is
 graded on Coingecko on-chain bars: followed, not followed, not read, or does not apply.</p>
 <section class=card><p class=lbl>Samples</p><div class=samples>{samples}</div>
-<p class="small muted">Three real rides, graded from recorded bars. Ride C's rulebook was stamped before the buy.</p></section>
+<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p></section>
 <form class=card method=post action=/grade>
-<h2>Grade a ride</h2>
+<h2>Grade a trade</h2>
 <p class="small muted">One buy and one sale of a Solana token, paid in USDC, USDT or SOL (SOL is
 counted in dollars at that minute), the sale no bigger than the buy. The token needs pools Coingecko tracks.</p>
 <label for=buy_sig>Buy transaction signature</label>
@@ -224,7 +224,7 @@ counted in dollars at that minute), the sale no bigger than the buy. The token n
 
 def error_page(status: int, message: str) -> str:
     return page("Cannot grade", f"<p class=small><a href=/>← Back</a></p><div class='rc-warn err'>"
-                f"<b>Cannot grade this ride</b><ul><li>{html.escape(message)}</li></ul></div>")
+                f"<b>Cannot grade this trade</b><ul><li>{html.escape(message)}</li></ul></div>")
 
 
 # --- the server ---------------------------------------------------------------------------
