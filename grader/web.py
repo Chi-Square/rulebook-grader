@@ -1,6 +1,7 @@
 """The web page: paste two Solana transaction signatures and a rulebook, get the grade.
 
-Standard library only (http.server), no script on any page. Run it with
+Standard library only (http.server), no script on any page. A grade that takes more than a moment
+is streamed: a progress page first, its steps as they happen, then the report. Run it with
 
     python -m grader.web            # http://localhost:8000
 
@@ -22,6 +23,7 @@ import hashlib
 import html
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -42,6 +44,7 @@ SAMPLES = ("ride-C", "ride-A", "ride-B")
 MAX_BODY = 256 * 1024     # bytes a POST may carry
 TIMEOUT = 120             # seconds a grade may take before the page gives up on it
 MAX_JOBS = 4              # grades running at once, across everyone
+GRACE = 1.0               # seconds to wait for a grade before showing the progress page instead
 SOURCE = "https://github.com/Chi-Square/rulebook-grader"
 
 
@@ -89,7 +92,11 @@ def number(form: dict, name: str) -> float | None:
     return x
 
 
-def grade_form(form: dict, rpc=None, client=None) -> str:
+def quiet(step: str, pct: int) -> None:
+    """Where a grade reports its steps when no one is watching."""
+
+
+def grade_form(form: dict, rpc=None, client=None, say=quiet) -> str:
     """The report page for one submitted form. Raises ValueError, solana.ChainError or CoingeckoError."""
     buy, sale = form.get("buy_sig", "").strip(), form.get("sale_sig", "").strip()
     if not buy or not sale:
@@ -102,8 +109,12 @@ def grade_form(form: dict, rpc=None, client=None) -> str:
                         plan_written_at=None, id="your-trade", ticker=None,
                         wallet=form.get("wallet", "").strip() or None, tx=None, tx_record=None, bars=None)
     client = client or Client()
+    say("Reading the buy and the sale from Solana", 15)
     ride = ride_from_source(src, a, what="the rulebook box", rpc=rpc, client=client)
-    return with_back(render_html(grade(ride, market_for(ride, client))))
+    say(f"Fetching {ride.get('ticker') or 'the token'}'s price bars from Coingecko", 50)
+    market = market_for(ride, client)
+    say(f"Grading {len(ride['rulebook']['lines'])} rules", 90)
+    return with_back(render_html(grade(ride, market)))
 
 
 def sample_ride(name: str) -> dict:
@@ -119,10 +130,12 @@ def sample_page(name: str) -> str:
                      again)
 
 
-def live_sample_page(name: str, client=None) -> str:
+def live_sample_page(name: str, client=None, say=quiet) -> str:
     """The same sample, on bars fetched from Coingecko now (never the recording, never the cache)."""
     ride = sample_ride(name)
+    say(f"Fetching {ride.get('ticker') or 'the token'}'s price bars from Coingecko", 30)
     m = fetch_market(ride, client or Client())
+    say("Grading the rules", 90)
     try:
         save_market(m, cache_dir() / cache_key(ride))
     except OSError:
@@ -159,6 +172,8 @@ FORM_CSS = """
 background:var(--card)}
 .kinds a{padding:6px 16px;font-weight:550;font-size:14px;color:var(--ink);text-decoration:none}
 .kinds a+a{border-left:1px solid var(--line)}.kinds a:hover{background:var(--accent);color:var(--accent-ink)}
+.can{border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:0 0 12px;font-size:14px}
+.can p{margin:4px 0}.can .muted{font-size:13px}
 .samples{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px}
 .samples .small{margin:0}
 .step .sh{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
@@ -203,18 +218,41 @@ def index_page() -> str:
     e = html.escape
     samples = "".join(f"<a href=/sample/{n}>Trade {n[-1]}</a>" for n in SAMPLES)
     return page("Rulebook grader", top("Did the trade follow its rules?",
-                "Give a Solana buy and its sale, and the rulebook the trade was meant to follow. Each rule is "
-                "graded on Coingecko on-chain bars: followed, not followed, not read, or does not apply.") + f"""
+                "Give a Solana trade (a swap bought and sold, or a Jupiter Perps long opened and closed) and "
+                "the rulebook it was meant to follow. Each rule is graded on Coingecko on-chain bars: "
+                "followed, not followed, not read, or does not apply.") + f"""
 <div class=samples><nav class=kinds aria-label="Sample trades">{samples}</nav>
 <p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p></div>
 <form method=post action=/grade>
 <section class="card step"><div class=sh><span class=sn>01</span><span class=st>The trade</span></div>
-<p class="small muted">One buy and one sale of a Solana token, paid in USDC, USDT or SOL (SOL is
-counted in dollars at that minute), the sale no bigger than the buy. The token needs pools Coingecko tracks.</p>
-<label for=buy_sig>Buy transaction signature
+<div class=can><p><b>Grades two kinds of trade</b></p>
+<p><b>Swap.</b> A Solana token bought, then sold, for USDC, USDT or SOL, in any swap app. The token
+needs pools Coingecko tracks.</p>
+<p><b>Jupiter Perps long.</b> SOL, ETH or BTC: paste the transaction that opened the position as the
+buy and the one that closed it as the sale (a stop-loss or take-profit close counts).</p>
+<p class=muted>Not graded: shorts, other perps apps, lending, liquidity, transfers.
+<a href=#trades>Full list</a></p></div>
+<label for=buy_sig>Buy transaction signature (perps: the open)
 <input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false></label>
-<label for=sale_sig>Sale transaction signature
+<label for=sale_sig>Sale transaction signature (perps: the close)
 <input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false></label>
+<details id=trades><summary>Which trades can be graded</summary>
+<p class=small><b>Can be graded:</b></p><ul class=small>
+<li>One buy and one later sale of the same Solana token, the sale no bigger than the buy.</li>
+<li>Each swap paid in USDC, USDT or SOL, from any swap app. A route through SOL counts as one swap.</li>
+<li>A token whose pools Coingecko tracks.</li>
+<li>A fee or profit split taken inside the same transaction (it is left out of the price).</li>
+<li>A Jupiter Perps long on SOL, ETH or BTC: the transaction that opened it and the one that
+closed it (by hand, or by a stop-loss or take-profit). Priced at the oracle price Jupiter logged.</li></ul>
+<p class=small><b>Refused, never guessed:</b></p><ul class=small>
+<li>A route through another token, for example token → JUP → USDC. In Jupiter, turn on
+<i>Direct route only</i> (or route through SOL) and the swap can be read.</li>
+<li>Two different tokens swapped in one transaction.</li>
+<li>A token paid for with another token (bought with JUP or BONK, say): it has no dollar price here.</li>
+<li>A failed transaction, a buy and a sale of different tokens, a sale before its buy, or a sale larger than its buy.</li>
+<li>A fill more than 2% outside the pools' 5-minute bar on Coingecko.</li>
+<li>A Jupiter Perps short, or a perps order request that a keeper had not yet filled
+(give the transaction that filled it).</li><li>Anything else that is not a swap: other perps apps, lending, liquidity deposits, transfers.</li></ul></details>
 <details><summary>Wallet</summary>
 <label for=wallet>Trader's wallet (optional: checks that each swap went the way its box says; never kept)
 <input id=wallet name=wallet autocomplete=off spellcheck=false></label></details></section>
@@ -243,9 +281,49 @@ counted in dollars at that minute), the sale no bigger than the buy. The token n
 
 def error_page(status: int, message: str) -> str:
     return page("Cannot grade", "<p class=back><a href=/>← Back</a></p>"
-                + top("Cannot grade this trade", "Check the signatures and the rulebook, then try again.")
+                + top("Cannot grade this trade", "Check the signatures and the rulebook, then try again. "
+                      "<a href=/#trades>Which trades can be graded</a>")
                 + f"<div class='rc-warn err'><b>What went wrong</b><ul><li>{html.escape(message)}</li></ul></div>"
                 + FOOT)
+
+
+WAIT_CSS = """
+.wait .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:14px 0 12px}
+.wait .bar i{display:block;height:100%;width:4%;background:var(--brand);transition:width .8s ease-out;
+background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);background-size:200px 100%;
+background-repeat:no-repeat;animation:shine 1.4s linear infinite}
+@keyframes shine{from{background-position:-200px 0}to{background-position:calc(100% + 200px) 0}}
+.wait ol{list-style:none;margin:0;padding:0;font-size:14px}
+.wait li{padding:4px 0;color:var(--muted)}.wait li::before{content:"✓";color:var(--ok);margin-right:8px}
+.wait li:last-child{color:var(--ink);font-weight:550}
+.wait li:last-child::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+background:var(--amber);margin:0 10px 1px 2px;animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.25}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.wait .bar i,.wait li:last-child::before{animation:none}}
+"""
+
+
+def wait_head(title: str) -> str:
+    """The top of a streamed grade: the page so far, a bar and an empty step list (the steps follow)."""
+    return ("<!DOCTYPE html>\n<html lang=en><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width, initial-scale=1'>"
+            f"<title>Rulebook grader</title><style>{PAGE_CSS}{FORM_CSS}{WAIT_CSS}</style></head>"
+            "<body><main class=wait>" + top(f"{html.escape(title)}…", "Up to a minute. Keep this page open.")
+            + "<section class=card><div class=bar><i></i></div><ol>"
+            + " " * 1024)   # past the first kilobyte, so every browser starts drawing now
+
+
+def wait_step(step: str, pct: int) -> str:
+    # the style rides inside the <li>, so the step running now stays the list's last child
+    return f"<li>{html.escape(step)}<style>.wait .bar i{{width:{max(4, min(pct, 100))}%}}</style></li>"
+
+
+def wait_tail(page: str) -> str:
+    """The finished page, put after the progress: its own style and its <main>, the progress hidden."""
+    css = page.split("<style>", 1)[1].split("</style>", 1)[0]
+    main = page.split("<main>", 1)[1].rsplit("</main>", 1)[0]
+    return (f"</ol></section></main><style>{css}main.wait{{display:none}}</style>"
+            f"<main>{main}</main></body></html>\n")
 
 
 # --- the server ---------------------------------------------------------------------------
@@ -262,8 +340,12 @@ class Grader:
         self.timeout = timeout
         self.rpc, self.client = rpc, client
 
-    def run(self, who: str, fn, *args) -> str:
+    def run(self, who: str, fn, *args, **kw) -> str:
         """fn(*args) in the pool, for `who`: the page it returns, or Busy."""
+        return self.wait(self.start(who, fn, *args, **kw))
+
+    def start(self, who: str, fn, *args, **kw):
+        """fn(*args) started in the pool for `who`, as a future; Busy if it cannot start now."""
         with self.lock:
             if who in self.busy:
                 raise Busy(429, "One grade at a time: wait for the last one to finish.")
@@ -276,10 +358,13 @@ class Grader:
                 self.busy.discard(who)
             self.slots.release()
 
-        job = self.pool.submit(fn, *args)
+        job = self.pool.submit(fn, *args, **kw)
         job.add_done_callback(done)
+        return job
+
+    def wait(self, job, timeout: float | None = None) -> str:
         try:
-            return job.result(timeout=self.timeout)
+            return job.result(timeout=self.timeout if timeout is None else timeout)
         except FutureTimeout:
             raise Busy(504, "The grade took longer than two minutes. Try again shortly: "
                             "the bars fetched so far are kept.") from None
@@ -343,22 +428,73 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, error_page(400, "The form could not be read."))
         form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
         t0 = time.monotonic()
+        g, steps = self.grader, queue.Queue()
+        fn, *args = (live_sample_page, path[8:-5], g.client) if live else (grade_form, form, g.rpc, g.client)
         try:
-            g = self.grader
-            job = (live_sample_page, path[8:-5], g.client) if live else (grade_form, form, g.rpc, g.client)
-            body = g.run(self.client_ip(), *job)
+            job = g.start(self.client_ip(), fn, *args, say=lambda step, pct: steps.put((step, pct)))
         except Busy as e:
             status, msg = e.args
             return self.send(status, error_page(status, msg))
+        try:
+            job.result(timeout=GRACE)
+        except FutureTimeout:
+            return self.stream(job, steps, t0, "Grading the sample again" if live else "Grading your trade")
+        except Exception:         # noqa: BLE001  outcome() reads it
+            pass
+        self.send(*self.outcome(job, t0))
+
+    def outcome(self, job, t0: float) -> tuple[int, str]:
+        """The finished grade as (status, page): the report, or a plain page saying why not."""
+        try:
+            body = self.grader.wait(job, timeout=0)
+        except Busy as e:
+            status, msg = e.args
+            return status, error_page(status, msg)
         except (ValueError, KeyError, TypeError, solana.ChainError, CoingeckoError) as e:
             self.log_message("grade refused: %s", type(e).__name__)
             msg = f"a field is missing: {e}" if isinstance(e, KeyError) else str(e) or type(e).__name__
-            return self.send(422, error_page(422, scrub(msg)))
+            return 422, error_page(422, scrub(msg))
         except Exception as e:    # noqa: BLE001  never a traceback on the page
             self.log_message("grade failed: %s", type(e).__name__)
-            return self.send(500, error_page(500, "Something went wrong grading this ride."))
+            return 500, error_page(500, "Something went wrong grading this trade.")
         self.log_message("graded in %.1fs", time.monotonic() - t0)
-        self.send(200, body)
+        return 200, body
+
+    def stream(self, job, steps: queue.Queue, t0: float, title: str) -> None:
+        """A slow grade: the progress page now, each step as it starts, then the report (or why not)
+        in the same response. The status is 200 by then; the page says what happened."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        for k, v in self.HEADERS.items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(wait_head(title).encode())
+            self.wfile.flush()
+            while True:
+                try:
+                    step, pct = steps.get(timeout=0.25)
+                    self.wfile.write(wait_step(step, pct).encode())
+                    self.wfile.flush()
+                    continue
+                except queue.Empty:
+                    pass
+                if job.done():
+                    break
+                if time.monotonic() - t0 > self.grader.timeout:
+                    break
+            if job.done():
+                status, body = self.outcome(job, t0)
+            else:
+                status, body = 504, error_page(504, "The grade took longer than two minutes. Try again "
+                                                    "shortly: the bars fetched so far are kept.")
+            self.wfile.write(wait_tail(body).encode())
+            self.wfile.flush()
+        except OSError:
+            pass                  # the reader left; the grade finishes and frees its slot
 
     def log_message(self, fmt, *args):
         """Method, path and status only: no address, no query."""

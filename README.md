@@ -4,6 +4,16 @@
 
 **Live:** https://rulebook-grader.fly.dev (three sample trades one click away, or grade your own from two Solana signatures)
 
+**What it grades:**
+
+| Trade | Paste as the buy | Paste as the sale |
+|---|---|---|
+| A swap: any Solana token Coingecko tracks, paid in USDC, USDT or SOL, in any swap app | the buy swap | the sale swap |
+| A Jupiter Perps long on SOL, ETH or BTC | the transaction that opened the position | the one that closed it (by hand, stop-loss or take-profit) |
+
+Not graded: shorts, other perps apps, lending, liquidity deposits, transfers. Full list in
+[Which trades can be graded](#which-trades-can-be-graded).
+
 ```
 Trade (Solana) → playback → [ Coingecko bars → grader ] → Baglab certificate → phone
                                   └────── this repo ──────┘
@@ -14,9 +24,8 @@ transaction signatures) and a rulebook. The trade, the playback and the certific
 are the author's separate tools, shown for context; none of them is needed to run or judge it.
 
 A trader writes a rulebook: when to enter, where the stop sits, when to take profit. Then they
-trade. This tool takes one finished trade (a buy and a sale of a token on Solana, paid in USDC, USDT
-or SOL) and the
-rulebook it was meant to follow, pulls the token's real on-chain price bars from Coingecko, and
+trade. This tool takes one finished trade (a swap bought and sold on Solana, or a Jupiter Perps long
+opened and closed) and the rulebook it was meant to follow, pulls the token's real on-chain price bars from Coingecko, and
 grades every line of the rulebook against what the market actually did.
 
 Each line gets one of four states, and a line settled outside these bars is marked as read privately:
@@ -145,9 +154,39 @@ the report says so. What you paid in does not matter; the question is whether yo
 rules. A fee or a profit split paid inside the same transaction moves no token, so it never touches
 the price, and the trader's wallet is never needed (a relayer or executor may sign).
 Those on-chain prices are then checked against Coingecko's bars for the same five minutes before
-any line is graded. A failed transaction, a token paid for with a token other than USDC, USDT or
-SOL, a route through another token, two different tokens,
-a sale larger than its buy, or a buy after its sale is refused, never guessed.
+any line is graded.
+
+A Jupiter Perps long has no token changing hands at the trade's price, so it is read from the Perps
+program itself: the open's log gives the oracle price the position was opened at (and its size and
+collateral), the close's log gives the exit price, and whether a trigger order (a stop-loss or
+take-profit) closed it. Fees are not in those prices, and the report says so. A close does not say
+how much of the position it closed, so for perps the check that the sale is no bigger than the buy
+is skipped. The market (SOL, ETH or BTC) comes from the custody account the instruction names, and
+its bars are the token's own pools on Coingecko, as for a swap.
+
+### Which trades can be graded
+
+Can be graded:
+
+- One buy and one later sale of the same Solana token, the sale no bigger than the buy.
+- Each swap paid in USDC, USDT or SOL, from any swap app. A route through SOL counts as one swap.
+- A token whose pools Coingecko tracks.
+- A fee or profit split taken inside the same transaction (it is left out of the price).
+- A Jupiter Perps long on SOL, ETH or BTC: the transaction that opened it and the one that
+  closed it (by hand, or by a stop-loss or take-profit). Priced at the oracle price Jupiter logged.
+
+Refused, never guessed (the page says which and why):
+
+- A route through another token, for example token → JUP → USDC. In Jupiter, turn on
+  *Direct route only* (or route through SOL) and the swap can be read.
+- Two different tokens swapped in one transaction.
+- A token paid for with another token (bought with JUP or BONK, say), which has no dollar price here.
+- A failed transaction, a buy and a sale of different tokens, a sale before its buy, or a sale
+  larger than its buy.
+- A fill more than 2% outside the pools' 5-minute bar on Coingecko.
+- A Jupiter Perps short, or a perps order request that a keeper had not yet filled
+  (give the transaction that filled it).
+- Anything else that is not a swap: other perps apps, lending, liquidity deposits, transfers.
 
 Trades A and B are in MU, the token Coingecko lists as *Micron Technology - Backpack Securities*:
 an SPL token on Solana (mint `MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1`). Trade C is in NVDAx,

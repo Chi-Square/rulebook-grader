@@ -7,7 +7,7 @@
   "sale": {
     "at": "2026-12-09T21:03:07Z",
     "price": 132.89234451605037,
-    "note": "The swap's own price. 131.96 is what reached the trader after the ride's split; the split is not a market price and is never checked against bars."
+    "note": "The swap's own price. 131.96 is what reached the trader after the trade's split; the split is not a market price and is never checked against bars."
   },
   "plan": {"stop": null, "target": null, "words": null, "written_at": null},
   "rulebook": {

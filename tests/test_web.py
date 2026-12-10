@@ -4,6 +4,7 @@ fixtures (through the cache), a fake Coingecko client that fails if asked for ba
 import json
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -197,6 +198,33 @@ def test_an_unexpected_error_shows_no_traceback(server, cache, monkeypatch):
     monkeypatch.setattr(web, "grade", lambda ride, market: 1 / 0)
     status, body = post(server() + "/grade", form())
     assert status == 500 and "Something went wrong" in body and "ZeroDivision" not in body
+
+
+def test_a_slow_grade_streams_its_progress_then_the_report(server, cache, monkeypatch):
+    real = web.grade_form
+
+    def slow(form, rpc=None, client=None, say=web.quiet):
+        time.sleep(0.3)
+        return real(form, rpc, client, say)
+    monkeypatch.setattr(web, "GRACE", 0.05)
+    monkeypatch.setattr(web, "grade_form", slow)
+    status, body = post(server() + "/grade", form())
+    assert status == 200 and "<script" not in body
+    assert body.index("Grading your trade…") < body.index("Reading the buy and the sale from Solana")
+    assert " rules<style>" in body and "price bars from Coingecko<style>" in body
+    assert "main.wait{display:none}" in body and "MU · your-trade" in body and "← Grade another trade" in body
+    assert body.rstrip().endswith("</html>")
+
+
+def test_a_slow_refusal_is_shown_after_the_progress(server, cache, monkeypatch):
+    def slow(form, rpc=None, client=None, say=web.quiet):
+        say("Reading the buy and the sale from Solana", 15)
+        time.sleep(0.3)
+        raise ChainError("the buy transaction was not found")
+    monkeypatch.setattr(web, "GRACE", 0.05)
+    monkeypatch.setattr(web, "grade_form", slow)
+    status, body = post(server() + "/grade", form())
+    assert status == 200 and "Cannot grade this trade" in body and "the buy transaction was not found" in body
 
 
 # --- limits -------------------------------------------------------------------------------

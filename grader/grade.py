@@ -708,7 +708,7 @@ def ride_from_source(src, a, what: str = "the rulebook", rpc=None, client=None) 
         rulebook = {**rulebook, "lines": [
             {**l, "cleared": "its private verdict was given for another ride; the author's tool has not read this one."}
             if l.get("kind") == PRIVATE else l for l in rulebook["lines"]]}
-    ticker = a.ticker or (src.get("ticker") if src.get("mint") == mint else None)
+    ticker = a.ticker or swaps[0].name or (src.get("ticker") if src.get("mint") == mint else None)
     if not ticker and not a.bars:
         try:
             ticker = (client or Client()).token(mint).get("symbol")

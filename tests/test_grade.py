@@ -117,7 +117,7 @@ def test_on_time_rulebook_and_plan_are_graded(ride):
 
 
 def test_sale_at_split_price_is_refused_with_numbers(ride):
-    ride["sale"]["price"] = 720.8247481978897   # after the ride's split, not a market price
+    ride["sale"]["price"] = 720.8247481978897   # after the trade's split, not a market price
     r = grade(ride, MARKET_A)
     assert r["status"] == "refused" and r["lines"] == []
     assert "720.82" in r["refusal"][0] and "below" in r["refusal"][0] and "756.96" in r["refusal"][0]

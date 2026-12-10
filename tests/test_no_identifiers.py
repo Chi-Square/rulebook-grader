@@ -1,8 +1,8 @@
 """Repo-wide leak check: fails if any file holds an identifier that must never ship.
 
 Blocks UUID-shaped strings, 64-hex strings (hashes), Solana transaction signatures (a whole
-signature leads to the wallet that signed it), and Solana addresses other than the MU and NVDA xStock
-mints and USDC.
+signature leads to the wallet that signed it), and Solana addresses other than public mints and program
+accounts listed below.
 """
 
 import re
@@ -19,6 +19,15 @@ ALLOWED_ADDRESSES = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC mint
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT mint
     "So11111111111111111111111111111111111111112",  # wrapped SOL mint
+    # Jupiter Perps: the program, its custody accounts and the ETH and BTC mints they hold (public)
+    "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu",
+    "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz",
+    "AQCGyheWPLeo6Qp9WpYS9m3Qj479t7R636N9ey1rEjEn",
+    "5Pv3gM9JrFFH883SWAhvJC9RPYmo8UNxuFtv5bMMALkm",
+    "G18jKKXQwBbrHeiK3C9MRXhkHsLHf7XgCSisykV46EZa",
+    "4vkNeXiYEUizLdrpdPS1eC2mccyM4NUPRtERrk6ZETkk",
+    "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+    "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
 }
 
 UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")

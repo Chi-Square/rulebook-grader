@@ -174,6 +174,21 @@ def test_a_route_through_another_token_is_refused():
         read_swap(t, "buy", SIG_BUY)
 
 
+def test_a_split_route_through_a_pool_with_two_owners_is_refused_not_mispriced():
+    """Seen on chain 2026-12-10: most of a buy went USDC -> token, part went USDC -> OTHER -> token,
+    and OTHER's USDC pool keeps its two sides under different owners. Read from the USDC legs alone,
+    the price came out 20% under the bar; it must be refused instead."""
+    direct = BUY_USDC * 3 // 4
+    t = tx(BUY_T, [
+        ("walletq", MU, 0, SIZE, 8), ("walletq", USDC_MINT, BUY_USDC, 0, 6),
+        ("pool1", USDC_MINT, 0, direct, 6), ("pool1", MU, SIZE, SIZE // 4, 8),
+        ("vaultu", USDC_MINT, 0, BUY_USDC - direct, 6), ("vaulto", OTHER, 10**9, 0, 9),
+        ("pool2", OTHER, 0, 10**9, 9), ("pool2", MU, SIZE // 4, 0, 8),
+    ], payer="walletq")
+    with pytest.raises(ChainError, match="a route through another token"):
+        read_swap(t, "buy", SIG_BUY)
+
+
 SOL = solana.SOL_MINT
 SOL_AT = {"SOL 2026-11-07T19:31:00Z": 160.0}       # dollars a SOL at the buy's minute
 
@@ -249,6 +264,84 @@ def test_a_stray_wrapped_sol_move_never_asks_for_a_sol_price():
 def test_sol_with_no_price_at_hand_is_refused():
     with pytest.raises(ChainError, match="no SOL price is recorded"):
         read_swap(sol_buy(), "buy", SIG_BUY)
+
+
+def native_tx(moves, sol, payer="walletq", fee=5000, block_time=BUY_T):
+    """A transaction as the chain lists it: the fee payer first, then one token account per move
+    ((owner, mint, before, after, decimals) in base units), then the plain-SOL accounts
+    ((account, lamports before, lamports after)). The payer's own lamports, fee included, are in `sol`."""
+    t = tx(block_time, [])
+    keys, pre, post = [{"pubkey": payer, "signer": True}], [], []
+    lam_pre, lam_post = [0], [0]
+    for i, (owner, mint, before, after, dec) in enumerate(moves, start=1):
+        keys.append({"pubkey": f"ata{i}", "signer": False})
+        lam_pre.append(0 if before is None else 2_039_280)        # a new token account takes its rent
+        lam_post.append(2_039_280)
+        for side, amt in ((pre, before), (post, after)):
+            if amt is not None:
+                side.append({"accountIndex": i, "mint": mint, "owner": owner,
+                             "uiTokenAmount": {"amount": str(amt), "decimals": dec}})
+    for account, before, after in sol:
+        if account == payer:
+            lam_pre[0], lam_post[0] = before, after
+        else:
+            keys.append({"pubkey": account, "signer": False})
+            lam_pre.append(before)
+            lam_post.append(after)
+    t["transaction"]["message"]["accountKeys"] = keys
+    t["meta"].update(preTokenBalances=pre, postTokenBalances=post, preBalances=lam_pre, postBalances=lam_post,
+                     fee=fee)
+    return t
+
+
+CURVE_SOL = 7_727_570_000                                          # 7.72757 SOL: 1236.4 dollars at 160
+PROTOCOL_FEE = CURVE_SOL // 100
+
+
+def test_a_bonding_curve_buy_paid_in_plain_sol_is_read():
+    """Seen on chain 2026-12-10: a bonding curve takes plain SOL, not wrapped SOL, so no SOL shows in
+    the token balances at all. The curve's own SOL is the price; the network fee, the protocol fee
+    and the new token account's rent stay out of it."""
+    t = native_tx([("walletq", MU, None, SIZE, 8), ("curveq", MU, SIZE * 10, SIZE * 9, 8)],
+                  [("walletq", 10**10, 10**10 - CURVE_SOL - PROTOCOL_FEE - 2_039_280 - 5000),
+                   ("curveq", 10**9, 10**9 + CURVE_SOL), ("feeq", 0, PROTOCOL_FEE)])
+    s = read_swap(t, "buy", SIG_BUY, usd=solana.Prices(known=SOL_AT))
+    assert s.basis == "counterparty" and s.paid == {"SOL": pytest.approx(7.72757)}
+    assert s.price == pytest.approx(7.72757 * 160 / 1.7837)
+    assert s.trader_price == pytest.approx((CURVE_SOL + PROTOCOL_FEE + 2_039_280) / 1e9 * 160 / 1.7837)
+
+
+def test_a_bonding_curve_sale_paid_in_plain_sol_is_read():
+    t = native_tx([("walletq", MU, SIZE, 0, 8), ("curveq", MU, SIZE * 9, SIZE * 10, 8)],
+                  [("walletq", 10**10, 10**10 + CURVE_SOL - PROTOCOL_FEE - 5000),
+                   ("curveq", 10**10, 10**10 - CURVE_SOL), ("feeq", 0, PROTOCOL_FEE)],
+                  block_time=BUY_T + 30)
+    s = read_swap(t, "sale", SIG_SALE, usd=solana.Prices(known=SOL_AT))
+    assert s.basis == "counterparty" and s.price == pytest.approx(7.72757 * 160 / 1.7837)
+
+
+def test_plain_sol_moving_beside_a_usdc_trade_never_asks_for_a_sol_price():
+    """Network fee, tip and rent move plain SOL in nearly every swap: a USDC trade stays a USDC trade."""
+    t = native_tx([("walletq", MU, None, SIZE, 8), ("walletq", USDC_MINT, BUY_USDC, 0, 6),
+                   ("poolq", MU, SIZE, 0, 8), ("poolq", USDC_MINT, 0, BUY_USDC, 6)],
+                  [("walletq", 10**9, 10**9 - 5000 - 1_000_000 - 2_039_280), ("tipq", 0, 1_000_000)])
+    s = read_swap(t, "buy", SIG_BUY)                               # no SOL price at hand
+    assert s.basis == "counterparty" and s.price == pytest.approx(693.211237948089, rel=1e-6)
+    assert s.rates is None and s.paid == {"USDC": pytest.approx(BUY_USDC / 1e6)}
+
+
+def test_a_recorded_plain_sol_trade_reads_the_same_with_every_address_renamed():
+    t = native_tx([("walletq", MU, None, SIZE, 8), ("curveq", MU, SIZE * 10, SIZE * 9, 8)],
+                  [("walletq", 10**10, 10**10 - CURVE_SOL - 2_039_280 - 5000), ("curveq", 10**9, 10**9 + CURVE_SOL)])
+    r = redact(t, solana.QUOTES + (MU,))
+    assert "walletq" not in json.dumps(r) and "curveq" not in json.dumps(r) and "ata1" not in json.dumps(r)
+    usd = solana.Prices(known=SOL_AT)
+    assert read_swap(r, "buy", SIG_BUY, usd=usd) == read_swap(t, "buy", SIG_BUY, usd=usd)
+
+
+def test_the_network_fee_alone_is_not_a_payment():
+    d = solana.deltas(native_tx([], [("walletq", 10**9, 10**9 - 5000)]))
+    assert d == {}
 
 
 def test_a_token_paid_for_with_another_token_is_refused():
@@ -428,3 +521,92 @@ def test_from_tx_on_ride_a_keeps_its_private_verdicts(tmp_path):
           "--bars", str(FIX_A), "--out", str(tmp_path), "--id", "ride-A"])
     lines = json.loads((tmp_path / "ride-A-verdicts.json").read_text())["lines"]
     assert all(l["state"] != "not read" for l in lines if l["kind"] == "private")
+
+
+# --- Jupiter Perps ------------------------------------------------------------------------
+# Built in the shape of a live SOL long opened with InstantIncreasePosition and closed by a
+# trigger with DecreasePositionWithTpsl (read 2026-12-10); every non-public account renamed.
+
+SOL_CUSTODY = "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz"
+USDC_CUSTODY = "G18jKKXQwBbrHeiK3C9MRXhkHsLHf7XgCSisykV46EZa"
+TOKEN_PROGRAM = "tokenprogram"
+WALLET = "Wa11et" * 7   # address-shaped, made at run time
+
+
+def open_data(size_usd=4313182170, side=1):
+    return b58(solana.INSTANT_INCREASE + size_usd.to_bytes(8, "little") + bytes([side])
+               + (10 ** 10).to_bytes(8, "little") + b"\0" + (88386656).to_bytes(8, "little")
+               + (1787173666).to_bytes(8, "little", signed=True))
+
+
+def perp_tx(kind, lines, *, data="", custodies=(SOL_CUSTODY,), t=1787173676, extra_logs=()):
+    P = solana.PERPS
+    logs = ["Program computebudget invoke [1]", "Program computebudget success",
+            f"Program {P} invoke [1]", f"Program log: Instruction: {kind}",
+            *extra_logs, *(f"Program log: {l}" for l in lines), f"Program {P} success"]
+    return {"blockTime": t,
+            "meta": {"err": None, "fee": 5000, "preBalances": [10 ** 10, 0], "postBalances": [10 ** 10 - 5000, 0],
+                     "preTokenBalances": [], "postTokenBalances": [], "logMessages": logs},
+            "transaction": {"message": {
+                "accountKeys": [{"pubkey": "payer", "signer": True}, {"pubkey": "owner1"}],
+                "instructions": [{"programId": P, "data": data,
+                                  "accounts": ["payer", "owner1", "owner2", *custodies]}]}}}
+
+
+PERP_OPEN = perp_tx("InstantIncreasePosition",
+                    ["Transfer tokens", "Current price: 86620311", "Collected fee: 3881864",
+                     "Collateral added in USD: 866203112"], data=open_data())
+PERP_CLOSE = perp_tx("DecreasePositionWithTpsl",
+                     ["Exit price: 85999978", "Trigger order price: 86000000",
+                      "has_profit: false, pnl_delta: 30887841", "Amount out: 9632064239"], t=1787177002)
+
+
+def test_perp_long_is_read_from_the_program_logs():
+    buy, sale = read_swap(PERP_OPEN, "buy", SIG_BUY), read_swap(PERP_CLOSE, "sale", SIG_SALE)
+    assert (buy.mint, buy.price, buy.name, buy.basis) == (solana.SOL_MINT, 86.620311, "SOL", "perp")
+    assert buy.size == pytest.approx(4313.18217 / 86.620311)
+    assert "5.0x" in buy.note and "4,313.18" in buy.note
+    assert (sale.price, sale.size) == (85.999978, None)
+    assert "trigger order at 86.00" in sale.note and "loss of 30.89" in sale.note
+    ride = ride_from_swaps(buy, sale, rulebook={"lines": []})
+    assert ride["ticker"] == "SOL" and ride["side"] == "long" and ride["sale"]["size"] is None
+    assert ride["buy"]["note"].startswith("Jupiter Perps SOL long opened")
+
+
+def test_perp_logs_of_a_called_program_do_not_split_the_instruction():
+    tx = perp_tx("InstantIncreasePosition", ["Current price: 86620311"], data=open_data(), extra_logs=[
+        f"Program {TOKEN_PROGRAM} invoke [2]", "Program log: Instruction: Transfer",
+        "Program log: Current price: 1", f"Program {TOKEN_PROGRAM} success"])
+    assert read_swap(tx, "buy", SIG_BUY).price == 86.620311
+
+
+def test_perp_short_is_refused():
+    with pytest.raises(ChainError, match="short; only longs"):
+        read_swap(perp_tx("InstantIncreasePosition", ["Current price: 86620311"], data=open_data(side=2)),
+                  "buy", SIG_BUY)
+    close = perp_tx("DecreasePositionWithTpsl", ["Exit price: 85999978"], custodies=(SOL_CUSTODY, USDC_CUSTODY))
+    with pytest.raises(ChainError, match="short; only longs"):
+        read_swap(close, "sale", SIG_SALE)
+
+
+def test_perp_sides_swapped_or_unfilled_are_refused():
+    with pytest.raises(ChainError, match="closed a Jupiter Perps position; this is a sale"):
+        read_swap(PERP_CLOSE, "buy", SIG_BUY)
+    with pytest.raises(ChainError, match="opened a Jupiter Perps position; this is a buy"):
+        read_swap(PERP_OPEN, "sale", SIG_SALE)
+    with pytest.raises(ChainError, match="neither opened nor closed"):
+        read_swap(perp_tx("CreateIncreasePositionMarketRequest", []), "buy", SIG_BUY)
+    with pytest.raises(ChainError, match="did not log its exit price"):
+        read_swap(perp_tx("DecreasePositionWithTpsl", ["Amount out: 1"]), "sale", SIG_SALE)
+    with pytest.raises(ChainError, match="no market this grader knows"):
+        read_swap(perp_tx("DecreasePositionWithTpsl", ["Exit price: 1"], custodies=()), "sale", SIG_SALE)
+
+
+def test_perp_recording_reads_the_same_and_keeps_only_public_accounts():
+    live = copy.deepcopy(PERP_OPEN)
+    live["transaction"]["message"]["instructions"][0]["accounts"][2] = WALLET
+    live["meta"]["logMessages"].insert(0, f"Program log: something about {WALLET}")
+    rec = redact(live, solana.QUOTES)
+    assert WALLET not in json.dumps(rec)
+    assert read_swap(rec, "buy", SIG_BUY) == read_swap(live, "buy", SIG_BUY)
+    assert read_swap(redact(PERP_CLOSE, solana.QUOTES), "sale", SIG_SALE) == read_swap(PERP_CLOSE, "sale", SIG_SALE)

@@ -7,7 +7,7 @@
   "sale": {
     "at": "2026-11-23T14:48:41Z",
     "price": 664.1539079969614,
-    "note": "The swap's own price. 640.89 is what reached the trader after the ride's profit split; the split is not a market price and is never checked against bars."
+    "note": "The swap's own price. 640.89 is what reached the trader after the trade's profit split; the split is not a market price and is never checked against bars."
   },
   "plan": {"stop": 585, "target": null,
            "words": "Bounce off the extreme selling from grey swan events. Profit greater than 10%",
