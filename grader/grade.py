@@ -11,7 +11,7 @@ are not read while it is open.
 
 Every verdict the grader makes is decided on Coingecko on-chain bars: the token's busiest
 USDC pools on Solana, merged per bar. The grader never reads a rule's prose: each line carries
-a `kind` set by hand, and a line without one is not read. A `private` line carries a verdict the
+a `kind` set by hand, and a line without one is not read. A `fill` line is graded by the fill check. A `private` line carries a verdict the
 author's private tool read from data the bars do not hold; it is passed through, marked so, and
 counted apart as "read privately", never as the grader's own.
 """
@@ -238,7 +238,7 @@ def verdict(state: str, evidence: str, **numbers) -> dict:
     return {"state": state, "evidence": evidence, **numbers}
 
 
-NEEDS = {"stop": (), "target": (), "held": ("op", "hours"), "rsi": ("op", "threshold", "frames")}
+NEEDS = {"stop": (), "target": (), "held": ("op", "hours"), "rsi": ("op", "threshold", "frames"), "fill": ()}
 PCT = {"stop": "pct_below_entry", "target": "pct_above_entry"}   # a level set from the buy, for any token
 
 
@@ -320,7 +320,7 @@ def measure(line: dict, ride: dict, mk: dict) -> dict:
 def _measure(line: dict, ride: dict, mk: dict) -> dict:
     kind = line.get("kind")
     plan = ride.get("plan") or {}
-    if is_open(ride) and (kind in ("stop", "target", "held") or (kind is None and line.get("side") == "exit")):
+    if is_open(ride) and (kind in ("stop", "target", "held") or (kind in (None, "fill") and line.get("side") == "exit")):
         return verdict(NOT_READ, OPEN_NOTE)
     buy = ts(ride["buy"]["at"])
     sale = None if is_open(ride) else ts(ride["sale"]["at"])
@@ -388,6 +388,19 @@ def _measure(line: dict, ride: dict, mk: dict) -> dict:
         return verdict(state, f"Held {hours:.1f} hours ({hours / 24:.1f} days); the line asks "
                               f"{OP_WORDS[op]} {bound:g} hours.", hours=round(hours, 2))
 
+    if kind == "fill":
+        # The fill check that runs before any line is this line's grade: the buy for an entry line,
+        # the sale for an exit line. A fill past the limit has already refused the whole grade.
+        f = mk["fills"]["buy" if line.get("side") == "entry" else "sale"]
+        if f["bar"] is None:
+            return verdict(NOT_READ, f"No pool traded in the {f['what']}'s 5-minute bar, so its fill was not checked.")
+        span = f"the pools' 5-minute bar ({px(f['low'])}–{px(f['high'])}, {when(ts(f['bar']))})"
+        nums = {"gap_pct": f["gap_pct"], "low": f["low"], "high": f["high"]}
+        if f["inside"]:
+            return verdict(FOLLOWED, f"The {f['what']} at {px(f['price'])} sits inside {span}.", **nums)
+        return verdict(FOLLOWED, f"The {f['what']} at {px(f['price'])} is {abs(f['gap_pct']):.1f}% "
+                                 f"{f['why'].split()[0]} {span}; within the {GAP_MAX * 100:g}% allowed.", **nums)
+
     if kind == "rsi":
         op, th = line["op"], float(line["threshold"])
         got = {f: rsi_at_buy(f, buy, mk["h1_list"], mk["m5_list"]) for f in line["frames"]}
@@ -445,6 +458,7 @@ def grade(ride: dict, market: Market) -> dict:
     }
     fills = fill_check(ride, {b.ts: b for b in m5_list})
     res["fills"] = fills
+    mk["fills"] = {f["what"]: f for f in fills}
     res["late"] = late = integrity(ride)   # integrity first: reported even when the fills refuse the ride
     bad = [f for f in fills if f["gap_pct"] is not None and abs(f["gap_pct"]) > GAP_MAX * 100]
     if bad:

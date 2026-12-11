@@ -819,7 +819,7 @@ def test_trade_d_is_open_under_a_book_written_before_the_buy():
     assert r["status"] == "open" and r["late"] == []
     text = render(r)
     assert text.splitlines()[0] == "TSLA · trade-D · bought Dec 11 13:59 UTC at 347.87 · open"
-    assert "ENTRY RULES · 1 followed · 0 not followed · 2 read privately · 1 not read · 1 does not apply" in text
+    assert "ENTRY RULES · 2 followed · 0 not followed · 2 read privately · 0 not read · 1 does not apply" in text
     assert "EXIT RULES · 0 followed · 0 not followed · 1 not read" in text
 
 
@@ -836,3 +836,24 @@ def test_trade_d_rsi_4h_is_under_70():
 def test_trade_d_exit_line_is_not_read_while_open():
     v = line(grade(TRADE_D, MARKET_D), "exit", 1)
     assert v["state"] == NOT_READ and "the trade is open" in v["evidence"]
+
+
+def test_trade_d_fill_line_is_graded_by_the_fill_check():
+    v = line(grade(TRADE_D, MARKET_D), "entry", 5)
+    assert v["state"] == FOLLOWED and 0 < v["gap_pct"] < 2
+    assert v["evidence"].startswith("The buy at 347.87 is 0.4% above the pools' 5-minute bar (346.01–346.49, Dec 11 13:55 UTC)")
+
+
+def test_fill_line_inside_its_bar_and_on_an_empty_bar():
+    closed = copy.deepcopy(RIDE_C)
+    closed["rulebook"]["lines"] += [{"n": 9, "side": "entry", "kind": "fill", "words": "Buy at the market."},
+                                    {"n": 9, "side": "exit", "kind": "fill", "words": "Sell at the market."}]
+    r = grade(closed, MARKET_C)
+    assert line(r, "entry", 9)["state"] == FOLLOWED and "sits inside" in line(r, "entry", 9)["evidence"]
+    assert line(r, "exit", 9)["evidence"].startswith("The sale at")
+    opened = _open()
+    opened["rulebook"]["lines"] += [{"n": 9, "side": "entry", "kind": "fill", "words": "Buy at the market."},
+                                    {"n": 9, "side": "exit", "kind": "fill", "words": "Sell at the market."}]
+    r = grade(opened, MARKET_A)   # ride A's buy bar is empty in the recording
+    assert line(r, "entry", 9)["state"] == NOT_READ and "was not checked" in line(r, "entry", 9)["evidence"]
+    assert line(r, "exit", 9)["state"] == NOT_READ and "the trade is open" in line(r, "exit", 9)["evidence"]

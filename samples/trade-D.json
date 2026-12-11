@@ -62,8 +62,8 @@
    {
     "n": 5,
     "side": "entry",
-    "kind": null,
-    "note": "Not a line the grader reads: the fill check that runs before any line is this rule's grade. A fill more than 2% outside its 5-minute bar refuses the whole grade.",
+    "kind": "fill",
+    "note": "Graded by the fill check that runs before any line. A fill more than 2% outside its 5-minute bar refuses the whole grade.",
     "words": "The fill is the market's price: within 2% of the on-chain bar at the time of the buy."
    },
    {
