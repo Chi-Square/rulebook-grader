@@ -40,7 +40,7 @@ from grader.grade import (EYEBROW, FOOT, PAGE_CSS, Market, fetch_market, grade, 
                           ride_from_source, save_market)
 
 ROOT = Path(os.environ.get("GRADER_ROOT") or Path(__file__).resolve().parent.parent)
-SAMPLES = ("ride-C", "ride-A", "ride-B")
+SAMPLES = ("ride-C", "ride-A", "ride-B", "trade-D")
 MAX_BODY = 256 * 1024     # bytes a POST may carry
 TIMEOUT = 120             # seconds a grade may take before the page gives up on it
 MAX_JOBS = 4              # grades running at once, across everyone
@@ -60,7 +60,7 @@ def cache_dir() -> Path:
 
 def cache_key(ride: dict) -> str:
     """Bars depend on the token and the two times only, so that is all the key holds."""
-    raw = f"{ride['mint']}|{ride['buy']['at']}|{ride['sale']['at']}"
+    raw = f"{ride['mint']}|{ride['buy']['at']}|{(ride.get('sale') or {}).get('at')}"
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -238,7 +238,7 @@ def index_page(fill: tuple[str, str] | None = None) -> str:
                 "the rulebook it was meant to follow. Each rule is graded on Coingecko on-chain bars: "
                 "followed, not followed, not read, or does not apply.") + f"""
 <div class=samples><nav class=kinds aria-label="Sample trades">{samples}</nav>
-<p class="small muted">Three real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy.</p>
+<p class="small muted">Four real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy; trade D is a DCA agent's buy, still held.</p>
 {try_it}</div>
 <form method=post action=/grade>
 <section class="card step"><div class=sh><span class=sn>01</span><span class=st>The trade</span></div>

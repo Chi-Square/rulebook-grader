@@ -1,0 +1,79 @@
+{
+ "id": "trade-D",
+ "ticker": "TSLA",
+ "mint": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+ "side": "long",
+ "buy": {
+  "at": "2026-12-11T13:59:51Z",
+  "price": 347.8699951171875,
+  "period": "2026-12-11",
+  "note": "The paper agent's own fill, at its price feed's quote when the run read prices; the grade checks it against Coingecko's pool bars and never moves it onto them. The time is the one the run logged: the second it read prices."
+ },
+ "sale": null,
+ "plan": {
+  "stop": null,
+  "target": null,
+  "words": null,
+  "written_at": null
+ },
+ "rulebook": {
+  "name": "DCA",
+  "written_at": "2026-12-11T13:00:58Z",
+  "stamped_at": "2026-12-11T13:00:58Z",
+  "lines": [
+   {
+    "n": 1,
+    "side": "entry",
+    "kind": "private",
+    "verdict": "followed",
+    "evidence": "One round in period 2026-12-11, run 2026-12-11, a day the daily schedule allows; the ledger takes no back-filled date.",
+    "note": "Settled by playback's re-run of the round (one round per period key; the ledger refuses back-filled dates). Verdict and evidence filled by `python -m replay.dca grader`.",
+    "words": "One buy per period on the scheduled day, never two in one period, never a back-filled date."
+   },
+   {
+    "n": 2,
+    "side": "entry",
+    "kind": "private",
+    "verdict": "does not apply",
+    "evidence": "This account buys the same amount every period, with no signal.",
+    "note": "Settled by playback's re-run: the zone worked out again from history up to the round's date. Evidence carries the zone word only, never the signal's maths.",
+    "words": "Skip the buy when the signal is red; buy when it is green."
+   },
+   {
+    "n": 3,
+    "side": "entry",
+    "kind": "private",
+    "verdict": "followed",
+    "evidence": "Bought $100.00 at 347.87 (no zone, \u00d71); the re-run on the same price and signal buys the same.",
+    "note": "Settled by playback's re-run: base \u00d7 multiplier, capped, no more than cash held, arithmetic re-done.",
+    "words": "Size the buy at the base amount times the signal's multiplier, never above the cap, never more than the cash held."
+   },
+   {
+    "n": 4,
+    "side": "entry",
+    "kind": "rsi",
+    "frames": [
+     "4h"
+    ],
+    "op": "<",
+    "threshold": 70,
+    "words": "Never buy into an overbought market: the 4-hour RSI 14 is under 70 at the buy."
+   },
+   {
+    "n": 5,
+    "side": "entry",
+    "kind": null,
+    "note": "Not a line the grader reads: the fill check that runs before any line is this rule's grade. A fill more than 2% outside its 5-minute bar refuses the whole grade.",
+    "words": "The fill is the market's price: within 2% of the on-chain bar at the time of the buy."
+   },
+   {
+    "n": 1,
+    "side": "exit",
+    "kind": null,
+    "note": "The trade is open: the agent never sells, so no sale exists to check yet. Baglab's rulebook needs a checkable exit line (a count), and this is it.",
+    "words": "Zero sales: the number of TSLA sold from this account stays at 0; one sale of any size breaks this rule."
+   }
+  ]
+ },
+ "note": "A paper DCA agent's buy, period 2026-12-11, still held: the agent never sells. Lines tagged by the re-run were settled by the author's re-run of the round from history through its day, and are read privately."
+}

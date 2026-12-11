@@ -16,6 +16,7 @@ TEXT_SUFFIXES = {".py", ".json", ".md", ".txt", ".html", ".css", ".svg", ".toml"
 ALLOWED_ADDRESSES = {
     "MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1",  # MU xStock mint (public token address)
     "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",  # NVDA xStock mint (public token address, ride C)
+    "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",  # TSLA xStock mint (public token address, trade D)
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC mint
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT mint
     "So11111111111111111111111111111111111111112",  # wrapped SOL mint

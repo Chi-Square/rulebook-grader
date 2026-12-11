@@ -134,6 +134,8 @@ def test_samples_grade_offline(server):
     assert "action=/sample/ride-B/live" in body
     status, body, _ = get(url + "/sample/ride-C")
     assert status == 200 and "NVDA · ride-C" in body and "after the buy" not in body
+    status, body, _ = get(url + "/sample/trade-D")
+    assert status == 200 and "TSLA · trade-D" in body and "the trade is open" in body
     assert get(url + "/sample/ride-Z")[0] == 404
     assert get(url + "/sample/../samples/ride-A")[0] == 404
 

@@ -710,3 +710,129 @@ def test_a_token_with_no_usdc_pool_is_graded_on_its_other_pools():
 
     m = fetch_market(RIDE_C, Fake())
     assert asked == ["usdc", None] and m.pools == [{"name": "dex TOKEN / SOL …oolq"}]
+
+
+# --- open trades (sale: null): a DCA agent's buy, graded while it is held --------------------
+
+def _open(stamped="2026-11-01T00:00:00Z"):
+    """Ride A's buy as an open trade under a rulebook stamped before it. Its buy's 5-minute bar is
+    empty in the recording, as the main TSLAx pool's was at 22:00 UTC on Dec 4."""
+    r = copy.deepcopy(RIDE_A)
+    r["sale"] = None
+    r["plan"] = {"stop": None, "target": None, "words": None, "written_at": None}
+    r["rulebook"]["stamped_at"] = stamped
+    return r
+
+
+def test_open_trade_is_graded_open_and_checks_the_buy_only():
+    r = grade(_open(), MARKET_A)
+    assert r["status"] == "open" and r["late"] == []
+    assert r["sale"] is None and r["change_pct"] is None
+    (buy,) = r["fills"]
+    assert buy["what"] == "buy"
+
+
+def test_open_trade_with_an_empty_buy_bar_is_not_checked_not_refused():
+    r = grade(_open(), MARKET_A)
+    (buy,) = r["fills"]
+    assert buy["bar"] is None and buy["inside"] is False and "not checked" in buy["why"]
+    assert r["status"] == "open" and r["lines"]
+    assert any("Fill check: the buy — no pool traded" in x for x in render(r).splitlines())
+
+
+def test_open_trade_with_a_buy_far_off_its_bar_is_refused():
+    r = _open()
+    r["buy"] = {"at": RIDE_A["sale"]["at"], "price": 900.0}   # the sale's bar has trades; 900 is far above it
+    g = grade(r, MARKET_A)
+    assert g["status"] == "refused" and len(g["refusal"]) == 1 and g["refusal"][0].startswith("The buy at 900.00")
+
+
+def test_open_trade_reads_entry_lines_and_leaves_sale_lines_not_read():
+    closed, opened = grade(_open() | {"sale": RIDE_A["sale"]}, MARKET_A), grade(_open(), MARKET_A)
+    assert line(opened, "entry", 2) == line(closed, "entry", 2)          # RSI at the buy: the same either way
+    for side, n in (("entry", 6), ("exit", 4), ("exit", 5)):              # held, stop, target need a sale
+        assert line(opened, side, n)["state"] == NOT_READ and "the trade is open" in line(opened, side, n)["evidence"]
+    assert line(opened, "exit", 1)["state"] == line(closed, "exit", 1)["state"]   # a private line passes through
+
+
+def test_open_trade_exit_line_without_a_kind_says_the_trade_is_open():
+    r = _open()
+    r["rulebook"]["lines"].append({"n": 6, "side": "exit", "kind": None, "words": "Zero sales."})
+    assert "the trade is open" in line(grade(r, MARKET_A), "exit", 6)["evidence"]
+
+
+def test_open_trade_late_rulebook_is_still_noted_and_a_plan_is_never_late():
+    r = _open(stamped="2026-11-29T15:59:53Z")
+    r["plan"]["written_at"] = "2026-12-01T00:00:00Z"
+    g = grade(r, MARKET_A)
+    assert g["status"] == "open, rules written after the trade"
+    assert len(g["late"]) == 1 and "rulebook was stamped" in g["late"][0]
+
+
+def test_open_trade_terminal_and_page_say_open_not_sold():
+    r = grade(_open(), MARKET_A)
+    assert render(r).splitlines()[0].endswith("at 693.21 · open")
+    page = render_html(r)
+    assert "the trade is open" in page and "Change" not in page
+
+
+def test_open_trade_window_ends_at_the_buy_and_fetches_no_minutes():
+    from grader.coingecko import Pool
+    from grader.grade import fetch_market
+    asked = {}
+
+    class Fake:
+        mode = "keyless"
+
+        def busiest_pools(self, mint, quote_mint="usdc", n=3, made_by=None):
+            asked["made_by"] = made_by
+            return [Pool("poolq", "TOKEN / USDC", "dex", mint, "usdc", 1e6, "2021-01-01")]
+
+        def bars_between(self, pool, start, end, timeframe="minute", aggregate=1):
+            asked.setdefault("frames", set()).add((timeframe, aggregate, end))
+            return []
+
+    r = _open()
+    _, e5, _, _ = window(r)
+    assert e5 == floor(BUY_A, BAR)
+    m = fetch_market(r, Fake())
+    assert asked["made_by"] == r["buy"]["at"] and m.m1 is None
+    assert ("minute", 1) not in {(t, a) for t, a, _ in asked["frames"]}
+    assert grade(r, m)["data"]["bars"] == ["5m", "1h"]
+
+
+def test_web_cache_key_takes_an_open_trade():
+    from grader.web import cache_key
+    assert cache_key(_open()) != cache_key(_open() | {"sale": RIDE_A["sale"]})
+
+
+# --- trade D: a DCA agent's open buy of TSLA, priced on TSLAx ---------------------------------
+
+TRADE_D = json.loads((ROOT / "samples" / "trade-D.json").read_text())
+MARKET_D = load_market(Path(__file__).parent / "fixtures" / "trade-D")
+
+
+def test_trade_d_is_open_under_a_book_written_before_the_buy():
+    from grader.grade import integrity
+    assert integrity(TRADE_D) == []
+    r = grade(TRADE_D, MARKET_D)
+    assert r["status"] == "open" and r["late"] == []
+    text = render(r)
+    assert text.splitlines()[0] == "TSLA · trade-D · bought Dec 11 13:59 UTC at 347.87 · open"
+    assert "ENTRY RULES · 1 followed · 0 not followed · 2 read privately · 1 not read · 1 does not apply" in text
+    assert "EXIT RULES · 0 followed · 0 not followed · 1 not read" in text
+
+
+def test_trade_d_buy_sits_within_two_percent_of_its_bar():
+    (buy,) = grade(TRADE_D, MARKET_D)["fills"]
+    assert buy["what"] == "buy" and buy["bar"] is not None and 0 < buy["gap_pct"] < 2
+
+
+def test_trade_d_rsi_4h_is_under_70():
+    v = line(grade(TRADE_D, MARKET_D), "entry", 4)
+    assert v["state"] == FOLLOWED and v["rsi"] == {"4h": 31.2}
+
+
+def test_trade_d_exit_line_is_not_read_while_open():
+    v = line(grade(TRADE_D, MARKET_D), "exit", 1)
+    assert v["state"] == NOT_READ and "the trade is open" in v["evidence"]

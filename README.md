@@ -2,7 +2,7 @@
 
 *Did you follow your own rules? Graded line by line on Coingecko on-chain data.*
 
-**Live:** https://rulebook-grader.fly.dev (three sample trades one click away, or grade your own from two Solana signatures)
+**Live:** https://rulebook-grader.fly.dev (four sample trades one click away, or grade your own from two Solana signatures)
 
 No trades of your own? Press **Try a live trade →** on the page: it fills both boxes with the
 author's own Jupiter Perps SOL long (opened, then closed by its stop), and **Grade →** reads it live from
@@ -65,6 +65,7 @@ pip install -e .
 rulebook-grader samples/ride-C.json --bars tests/fixtures/ride-C
 rulebook-grader samples/ride-A.json --bars tests/fixtures/ride-A
 rulebook-grader samples/ride-B.json --bars tests/fixtures/ride-B
+rulebook-grader samples/trade-D.json --bars tests/fixtures/trade-D
 ```
 
 **Run it live** against Coingecko:
@@ -103,7 +104,7 @@ the chain keeps the last eight characters of each signature and nothing else fro
 names a person: no wallet, no token account, no whole signature.
 
 **The web page.** The same from-tx grade in a browser: paste the two signatures and a rulebook,
-or open one of the three sample trades (graded from the recorded bars, no network).
+or open one of the four sample trades (graded from the recorded bars, no network).
 
 ```
 python -m grader.web          # then open http://localhost:8000
@@ -196,7 +197,8 @@ Refused, never guessed (the page says which and why):
 
 Trades A and B are in MU, the token Coingecko lists as *Micron Technology - Backpack Securities*:
 an SPL token on Solana (mint `MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1`). Trade C is in NVDAx,
-*NVIDIA xStock* (mint `Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`). Each trade was made on
+*NVIDIA xStock* (mint `Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`). Trade D is a buy by a DCA
+agent on TSLA, priced on TSLAx, *Tesla xStock* (mint `XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB`). Each trade was made on
 Solana, and its market is the token's Solana DEX pools against USDC (MU on Meteora, Raydium and
 ZeroFi; NVDAx on Raydium, Meteora and Orca). Those pools' bars are the price the trade is graded on.
 
@@ -239,6 +241,12 @@ marked does not apply: these trades were placed with Trade, the author's trading
 position whole, so it cannot be exited in parts. The rulebook asks for
 something the venue does not offer, and the grade says so instead of blaming the trade.
 
+Trade D is open. A paper DCA agent bought $100 of TSLA on Dec 11 at 347.87, an hour after its
+rulebook "DCA" was written, and it never sells. The grade checks the buy alone: the fill sits 0.4%
+above the TSLAx pools' 5-minute bar, inside the 2%, and the 4-hour RSI 14 was 31.2 at the buy, under
+the line's 70. The schedule and sizing lines were read by the author's private re-run of the round;
+the exit line (zero sales) is not read while the trade is open.
+
 Trade B's rulebook is mostly outside what bars can settle (a sentiment index, moving averages, a
 candle count, the thesis text), and the grader says so on twelve of its sixteen lines rather than
 guess. Its stop line names a daily close, so that line is read on each UTC day's close while held,
@@ -260,6 +268,10 @@ playback did, and the trade file says so beside the line.
 - The HTML report, the sample trade and its recorded bars, and the offline tests.
 - Trade B (8 Dec): RSI on 5m, the daily-close stop, and a second sample with its recorded bars.
 - Trade C (9 Dec): a trade on NVDAx under a rulebook stamped before the buy, with its recorded bars.
+- Open trades (11 Dec): a trade with no sale yet (`"sale": null`) is graded on its buy alone: the
+  fill check and the entry lines; lines that need a sale (stop, target, time held) read *not read*
+  while it is open.
+- Trade D (11 Dec): a DCA agent's open buy of TSLA, priced on TSLAx, with its recorded bars.
 - Trades from the chain (8 Dec): `from-tx`, the Solana RPC client, prices read from each swap's
   counterparty, transaction recordings with every owner renamed, and the signature leak check.
 - The Coingecko client is this repo's own module. The author's private playback tool keeps its own

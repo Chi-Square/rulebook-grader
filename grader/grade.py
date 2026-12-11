@@ -5,6 +5,10 @@ Integrity first: a fill more than 2% outside its bar's range refuses the ride. A
 stamped after the buy, or a plan written after the sale, is graded all the same, under a
 note saying the trade was not made under those rules.
 
+A ride with `sale: null` is open (a DCA agent's buy, held): only the buy is checked, the entry lines
+are read as usual, and the lines that need a sale (stop, target, held, an exit line with no kind)
+are not read while it is open.
+
 Every verdict the grader makes is decided on Coingecko on-chain bars: the token's busiest
 USDC pools on Solana, merged per bar. The grader never reads a rule's prose: each line carries
 a `kind` set by hand, and a line without one is not read. A `private` line carries a verdict the
@@ -84,6 +88,11 @@ def px(x: float) -> str:
     return f"{x:.{3 - math.floor(math.log10(abs(x)))}f}"
 
 
+def is_open(ride: dict) -> bool:
+    """A ride with no sale yet: the position is still held."""
+    return ride.get("sale") is None
+
+
 # --- market data --------------------------------------------------------------------------
 
 @dataclass
@@ -97,10 +106,12 @@ class Market:
 
 def window(ride: dict) -> tuple[int, int, int, int]:
     """(5m start, 5m end, 1h start, 1h end) of the bars a ride needs: 5-minute bars from
-    WARM_M5_HOURS before the buy's hour (RSI on 5m) to the sale's bar, hourly bars before it."""
-    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    WARM_M5_HOURS before the buy's hour (RSI on 5m) to the sale's bar, hourly bars before it.
+    An open ride ends at the buy's own bar: nothing after the buy is read."""
+    buy = ts(ride["buy"]["at"])
+    end = buy if is_open(ride) else ts(ride["sale"]["at"])
     h0 = floor(buy, HOUR)
-    return h0 - WARM_M5_HOURS * HOUR, floor(sale, BAR), h0 - WARM_HOURS * HOUR, h0 - HOUR
+    return h0 - WARM_M5_HOURS * HOUR, floor(end, BAR), h0 - WARM_HOURS * HOUR, h0 - HOUR
 
 
 def edges(ride: dict) -> list[tuple[int, int]]:
@@ -116,17 +127,19 @@ def edges(ride: dict) -> list[tuple[int, int]]:
 
 def fetch_market(ride: dict, client: Client) -> Market:
     s5, e5, s1, e1 = window(ride)
+    made_by = ride["buy" if is_open(ride) else "sale"]["at"]
     try:
-        pools = client.busiest_pools(ride["mint"], n=POOLS, made_by=ride["sale"]["at"])
+        pools = client.busiest_pools(ride["mint"], n=POOLS, made_by=made_by)
     except CoingeckoError as e:
         if "no matching pool" not in str(e):
             raise
         # No USDC pool: the token's pools against SOL or anything else; bars are in dollars either way.
-        pools = client.busiest_pools(ride["mint"], None, n=POOLS, made_by=ride["sale"]["at"])
+        pools = client.busiest_pools(ride["mint"], None, n=POOLS, made_by=made_by)
     m5 = [client.bars_between(p.address, s5, e5, "minute", 5) for p in pools]
     h1 = [client.bars_between(p.address, s1, e1, "hour", 1) for p in pools]
-    m1 = [[b for a, z in edges(ride) for b in client.bars_between(p.address, a, z, "minute", 1)]
-          for p in pools]
+    # An open ride has no stop to read, so no 1-minute bars.
+    m1 = None if is_open(ride) else [[b for a, z in edges(ride) for b in client.bars_between(p.address, a, z, "minute", 1)]
+                                     for p in pools]
     names = [{"name": f"{p.dex} {p.name} …{p.address[-4:]}"} for p in pools]
     return Market(client.mode, names, m5, h1, m1)
 
@@ -156,7 +169,7 @@ def bar_at(bars: dict[int, Bar], t: int, width: int = BAR) -> Bar | None:
 
 def fill_check(ride: dict, m5: dict[int, Bar]) -> list[dict]:
     out = []
-    for what in ("buy", "sale"):
+    for what in ("buy",) if is_open(ride) else ("buy", "sale"):
         f = ride[what]
         t, price = ts(f["at"]), float(f["price"])
         c = {"what": what, "at": f["at"], "price": price, "bar": None, "low": None, "high": None,
@@ -216,6 +229,9 @@ def rsi_at_buy(frame: str, buy: int, h1: list[Bar], m5: list[Bar]) -> float | No
     first = -(-(h0 - WARM_HOURS * HOUR) // w) * w   # the first whole `frame` bar of the window
     bars = hours if w == HOUR else roll([b for b in hours if b.ts >= first], w)
     return rsi([b.close for b in bars])
+
+
+OPEN_NOTE = "Not read: the trade is open, so there is no sale to read this line against."
 
 
 def verdict(state: str, evidence: str, **numbers) -> dict:
@@ -304,7 +320,10 @@ def measure(line: dict, ride: dict, mk: dict) -> dict:
 def _measure(line: dict, ride: dict, mk: dict) -> dict:
     kind = line.get("kind")
     plan = ride.get("plan") or {}
-    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    if is_open(ride) and (kind in ("stop", "target", "held") or (kind is None and line.get("side") == "exit")):
+        return verdict(NOT_READ, OPEN_NOTE)
+    buy = ts(ride["buy"]["at"])
+    sale = None if is_open(ride) else ts(ride["sale"]["at"])
     if kind is None:
         return verdict(NOT_READ, "Not measured: bars cannot settle this line.")
     if kind == PRIVATE:
@@ -392,26 +411,31 @@ def _measure(line: dict, ride: dict, mk: dict) -> dict:
 def integrity(ride: dict) -> list[str]:
     """Reasons the ride cannot be graded against this rulebook: a book or plan written late."""
     why = []
-    buy, sale = ts(ride["buy"]["at"]), ts(ride["sale"]["at"])
+    buy = ts(ride["buy"]["at"])
     stamped = (ride.get("rulebook") or {}).get("stamped_at")
     if stamped and ts(stamped) > buy:
         why.append(f"The rulebook was stamped {day(ts(stamped))}, after the buy on {day(buy)}.")
     written = (ride.get("plan") or {}).get("written_at")
+    if is_open(ride):   # no sale yet: a plan cannot be late for it
+        return why
+    sale = ts(ride["sale"]["at"])
     if written and ts(written) > sale:
         why.append(f"The plan was written {when(ts(written))}, after the sale at {when(sale)}.")
     return why
 
 
 def grade(ride: dict, market: Market) -> dict:
-    m5_list, thin5 = merge_pools(market.m5, keep={floor(ts(ride["buy"]["at"]), BAR),
-                                                  floor(ts(ride["sale"]["at"]), BAR)})
+    open_ = is_open(ride)
+    m5_list, thin5 = merge_pools(market.m5, keep={floor(ts(ride[w]["at"]), BAR)
+                                                  for w in (("buy",) if open_ else ("buy", "sale"))})
     h1_list, thin1 = merge_pools(market.h1)
     m1_list, thin_m1 = merge_pools(market.m1) if market.m1 is not None else (None, [])
     mk = {"m5_list": m5_list, "h1_list": h1_list, "m1_list": m1_list}
-    buy, sale = float(ride["buy"]["price"]), float(ride["sale"]["price"])
+    buy = float(ride["buy"]["price"])
+    change = None if open_ else round((float(ride["sale"]["price"]) / buy - 1) * 100, 2)
     res = {
         "id": ride["id"], "ticker": ride["ticker"], "mint": ride["mint"],
-        "buy": ride["buy"], "sale": ride["sale"], "change_pct": round((sale / buy - 1) * 100, 2),
+        "buy": ride["buy"], "sale": ride.get("sale"), "change_pct": change,
         "rulebook": {k: ride["rulebook"].get(k) for k in ("name", "stamped_at")},
         "plan": ride.get("plan"),
         "data": {"credit": CREDIT[market.source], "pools": [p["name"] for p in market.pools],
@@ -430,7 +454,7 @@ def grade(ride: dict, market: Market) -> dict:
                           f"A fill is never moved onto the bar." for f in bad]
         res["lines"] = []
         return res
-    res["status"] = "graded, rules written after the trade" if late else "graded"
+    res["status"] = ("open" if open_ else "graded") + (", rules written after the trade" if late else "")
     res["lines"] = [{"n": l["n"], "side": l["side"], "words": l["words"], "kind": l.get("kind"),
                      "private": False, **measure(l, ride, mk)} for l in ride["rulebook"]["lines"]]
     return res
@@ -480,8 +504,10 @@ def render(r: dict) -> str:
 
 def header(r: dict) -> str:
     b, s = r["buy"], r["sale"]
-    return (f"{r['ticker']} · {r['id']} · bought {when(ts(b['at']))} at {px(b['price'])} · "
-            f"sold {when(ts(s['at']))} at {px(s['price'])} · {r['change_pct']:+.1f}%")
+    bought = f"{r['ticker']} · {r['id']} · bought {when(ts(b['at']))} at {px(b['price'])} · "
+    if s is None:
+        return bought + "open"
+    return bought + f"sold {when(ts(s['at']))} at {px(s['price'])} · {r['change_pct']:+.1f}%"
 
 
 def data_notes(r: dict) -> list[str]:
@@ -574,7 +600,6 @@ def render_html(r: dict) -> str:
     e = html.escape
     b, s = r["buy"], r["sale"]
     rb = r["rulebook"]
-    move = "up" if r["change_pct"] >= 0 else "down"
     lines = r["lines"]
     if r["status"] == "refused":
         state = "<span class='dot red'></span>Refused: a fill does not match the market"
@@ -582,6 +607,14 @@ def render_html(r: dict) -> str:
         state = "<span class='dot amber'></span>Graded, with a note"
     else:
         state = "<span class=dot></span>Graded"
+    if s is None:
+        if r["status"] != "refused":
+            state += " · the trade is open"
+        sold = "<div><p class=lbl>Sold</p><b>not yet</b> · the trade is open</div>"
+    else:
+        move = "up" if r["change_pct"] >= 0 else "down"
+        sold = (f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>"
+                f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div>")
     tally = "".join(f"<span class=sep>·</span><span>{e(x)}</span>" for x in counts(lines).split(" · ")) \
         if r["status"] != "refused" else ""
     body = ["<div class=top>"
@@ -592,8 +625,7 @@ def render_html(r: dict) -> str:
             f"<p class=status><span>{state}</span>{tally}</p></div>",
             "<div class='card trade'>"
             f"<div><p class=lbl>Bought</p><b>{e(px(b['price']))}</b> · {e(when(ts(b['at'])))}</div>"
-            f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>"
-            f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div></div>"]
+            f"{sold}</div>"]
     if r["status"] == "refused":
         body.append("<div class='rc-warn err'><b>⚠ Cannot be graded: a fill does not match Coingecko's bars.</b><ul>"
                     + "".join(f"<li>{e(x)}</li>" for x in r["refusal"])

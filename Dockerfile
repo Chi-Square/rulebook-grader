@@ -8,6 +8,7 @@ COPY samples/ samples/
 COPY tests/fixtures/ride-A/ tests/fixtures/ride-A/
 COPY tests/fixtures/ride-B/ tests/fixtures/ride-B/
 COPY tests/fixtures/ride-C/ tests/fixtures/ride-C/
+COPY tests/fixtures/trade-D/ tests/fixtures/trade-D/
 
 RUN useradd --system --no-create-home grader
 USER grader
