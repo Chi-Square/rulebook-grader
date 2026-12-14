@@ -21,7 +21,7 @@ Not graded: shorts, other perps apps, lending, liquidity deposits, transfers. Fu
 [Which trades can be graded](#which-trades-can-be-graded).
 
 ```
-Trade (Solana) → playback → [ Coingecko bars → grader ] → Baglab certificate → phone
+Trade (Solana) → playback → [ Coingecko bars → grader ] → Baglab certificate
                                   └────── this repo ──────┘
 ```
 
