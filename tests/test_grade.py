@@ -857,3 +857,11 @@ def test_fill_line_inside_its_bar_and_on_an_empty_bar():
     r = grade(opened, MARKET_A)   # ride A's buy bar is empty in the recording
     assert line(r, "entry", 9)["state"] == NOT_READ and "was not checked" in line(r, "entry", 9)["evidence"]
     assert line(r, "exit", 9)["state"] == NOT_READ and "the trade is open" in line(r, "exit", 9)["evidence"]
+
+
+def test_fill_line_with_an_odd_side_on_an_open_trade_reads_the_buy_and_never_crashes():
+    r = _open()
+    r["rulebook"]["lines"].append({"n": 9, "side": "Entry", "kind": "fill", "words": "Buy at the market."})
+    g = grade(r, MARKET_A)
+    (v,) = [l for l in g["lines"] if l["n"] == 9 and l["kind"] == "fill"]
+    assert v["state"] == NOT_READ and "was not checked" in v["evidence"]   # ride A's buy bar is empty

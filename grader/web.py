@@ -297,6 +297,8 @@ closed it (by hand, or by a stop-loss or take-profit). Priced at the oracle pric
 <li><code>stop</code>: never traded below <code>pct_below_entry</code>% under the buy (or a <code>price</code>; the Plan stop box wins). Add <code>"basis": "daily close"</code> to read UTC daily closes.</li>
 <li><code>target</code>: sold at or above <code>pct_above_entry</code>% over the buy (or a <code>price</code>; the Plan target box wins).</li>
 <li><code>held</code>: hours from buy to sale, with <code>op</code> and <code>hours</code>.</li>
+<li><code>fill</code>: the buy (an entry line) or the sale (an exit line) sat within 2% of the pools' 5-minute bar. The same check refuses the whole grade past 2%.</li>
+<li><code>private</code>: a <code>verdict</code> and <code>evidence</code> read by your own tool, passed through and counted as read privately.</li>
 <li>No <code>kind</code>: the line is shown as not read. Bars cannot settle it, and the grade says so.</li>
 </ul></details></section>
 <div class=go><button type=submit class=primary>Grade →</button>

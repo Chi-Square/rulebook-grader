@@ -103,6 +103,7 @@ def test_index_has_the_form_the_samples_and_no_script(server):
     assert "<form" in body and "name=buy_sig" in body and "name=rulebook" in body
     assert "/sample/ride-A" in body and "/sample/ride-B" in body and "/sample/ride-C" in body
     assert body.index("/sample/ride-C") < body.index("/sample/ride-A")   # the clean ride comes first
+    assert "<code>fill</code>" in body and "<code>private</code>" in body   # every public line kind is listed
     assert "pct_below_entry" in body and RIDE_A["rulebook"]["name"] not in body   # the box starts from the starter rulebook
     assert "<script" not in body
     assert "default-src 'none'" in headers["Content-Security-Policy"]

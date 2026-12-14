@@ -391,7 +391,7 @@ def _measure(line: dict, ride: dict, mk: dict) -> dict:
     if kind == "fill":
         # The fill check that runs before any line is this line's grade: the buy for an entry line,
         # the sale for an exit line. A fill past the limit has already refused the whole grade.
-        f = mk["fills"]["buy" if line.get("side") == "entry" else "sale"]
+        f = mk["fills"]["sale" if line.get("side") == "exit" else "buy"]   # an open trade has the buy only
         if f["bar"] is None:
             return verdict(NOT_READ, f"No pool traded in the {f['what']}'s 5-minute bar, so its fill was not checked.")
         span = f"the pools' 5-minute bar ({px(f['low'])}–{px(f['high'])}, {when(ts(f['bar']))})"
