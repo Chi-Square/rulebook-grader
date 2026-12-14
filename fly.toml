@@ -14,7 +14,7 @@ primary_region = 'sjc'
   force_https = true
   auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1  # judging window Dec 15-22; set back to 0 after
 
   [http_service.concurrency]
     type = 'requests'
