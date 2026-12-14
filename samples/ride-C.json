@@ -2,6 +2,7 @@
   "id": "ride-C",
   "ticker": "NVDA",
   "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+  "venue": "Ride Markets ride on Solana: bought through Jupiter, sold by Ride's program",
   "side": "long",
   "buy": {"at": "2026-12-06T21:42:29Z", "price": 140.16454850779655},
   "sale": {

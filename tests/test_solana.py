@@ -389,6 +389,7 @@ def test_a_ride_from_the_chain_grades_like_ride_a():
     buy, sale = chain["fills"]
     assert buy["tx"] and buy["gap_pct"] is None      # no pool traded in the buy's bar, as with the typed ride
     assert sale["tx"] and sale["inside"]
+    assert ride["venue"] == chain["venue"] == "Swap on Solana"
 
 
 def test_no_wallet_or_whole_signature_reaches_the_ride():

@@ -2,6 +2,7 @@
  "id": "trade-D",
  "ticker": "TSLA",
  "mint": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+ "venue": "Baglab DCA bot, paper trade: bought at its price feed's quote, not sent to Solana",
  "side": "long",
  "buy": {
   "at": "2026-12-11T13:59:51Z",

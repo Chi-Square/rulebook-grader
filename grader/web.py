@@ -117,6 +117,18 @@ def grade_form(form: dict, rpc=None, client=None, say=quiet) -> str:
     return with_back(render_html(grade(ride, market)))
 
 
+def build_tag() -> str:
+    """A short tag that changes whenever the code or the samples change. Sample links carry it, so a
+    browser never shows a page it kept from an older build: the new address has no saved copy."""
+    h = hashlib.sha256()
+    for f in sorted([*(ROOT / "grader").glob("*.py"), *(ROOT / "samples").glob("*.json")]):
+        h.update(f.read_bytes())
+    return h.hexdigest()[:8]
+
+
+BUILD = build_tag()
+
+
 def sample_ride(name: str) -> dict:
     return json.loads((ROOT / "samples" / f"{name}.json").read_text())
 
@@ -125,8 +137,8 @@ def sample_ride(name: str) -> dict:
 def sample_page(name: str) -> str:
     r = grade(sample_ride(name), load_market(ROOT / "tests" / "fixtures" / name))
     again = (f"<form class=again method=post action=/sample/{name}/live>"
-             "<button>Grade it again on live Coingecko data</button></form>")
-    return with_back(render_html(r), "A sample trade, graded from Coingecko bars recorded when it was first graded.",
+             "<button>Regrade with live data</button></form>")
+    return with_back(render_html(r), "Sample trade · based on a saved Coingecko snapshot",
                      again)
 
 
@@ -140,20 +152,28 @@ def live_sample_page(name: str, client=None, say=quiet) -> str:
         save_market(m, cache_dir() / cache_key(ride))
     except OSError:
         pass
-    note = (f"A sample trade, graded on bars fetched from Coingecko just now "
-            f"({time.strftime('%b %-d %H:%M UTC', time.gmtime())}).")
+    note = (f"Sample trade · graded on bars fetched from Coingecko just now "
+            f"({time.strftime('%b %-d %H:%M UTC', time.gmtime())})")
     return with_back(render_html(grade(ride, m)), note)
 
 
-TOP_CSS = (".again{display:inline}.again button{font:inherit;font-size:13px;"
-           "color:var(--accent);background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}")
+TOP_CSS = (".snap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:12px 0 0;font-size:13px;"
+           "color:var(--muted)}.again{display:inline}.again button{font:inherit;font-size:13px;"
+           "color:var(--accent);background:none;border:1px solid var(--accent);border-radius:6px;padding:2px 10px;"
+           "cursor:pointer}.next{text-align:center;margin:22px 0 0}.next a{display:inline-block;font-weight:600;"
+           "text-decoration:none;color:var(--accent-ink);background:var(--accent);border-radius:8px;padding:9px 18px}")
 
 
 def with_back(page: str, note: str = "", extra: str = "") -> str:
-    top = ("<div class=back><a href=/>← Grade another trade</a>"
-           + (f"<span class=muted>{html.escape(note)}</span>" if note else "")
-           + extra + "</div>")
-    return page.replace("</style>", TOP_CSS + "</style>", 1).replace("<main>", "<main>" + top, 1)
+    """Three actions, each in its own place: back (top), what the grade is based on and the
+    regrade button (under the result), grade another trade (bottom)."""
+    page = page.replace("</style>", TOP_CSS + "</style>", 1)
+    page = page.replace("<main>", "<main><div class=back><a href=/>← Back to trades</a></div>", 1)
+    if note or extra:
+        i = page.find("</div>", page.find("<p class=result>"))
+        if i > 0:
+            page = page[:i] + f"<div class=snap><span>{html.escape(note)}</span>{extra}</div>" + page[i:]
+    return page.replace("</main>", "<p class=next><a href=/>Grade another trade</a></p></main>", 1)
 
 
 def scrub(msg: str) -> str:
@@ -172,24 +192,41 @@ FORM_CSS = """
 background:var(--card)}
 .kinds a{padding:6px 16px;font-weight:550;font-size:14px;color:var(--ink);text-decoration:none}
 .kinds a+a{border-left:1px solid var(--line)}.kinds a:hover{background:var(--accent);color:var(--accent-ink)}
-.can{border-left:3px solid var(--accent);padding:2px 0 2px 12px;margin:0 0 12px;font-size:14px}
-.can p{margin:4px 0}.can .muted{font-size:13px}
-.try{font-weight:600}.filled{border:1px solid var(--accent);border-radius:8px;padding:8px 12px;font-size:14px;margin:0 0 10px}
+.kinds a:first-child{background:var(--ok-bg)}
+.lead{font-size:14px;margin:0 0 12px}
+.try{font-weight:600}
+.filled{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;border:1px solid var(--line);
+border-left:3px solid var(--accent);border-radius:var(--radius-s);padding:7px 12px;font-size:14px;margin:0 0 12px}
+.filled a{margin-left:auto;font-size:13px;color:var(--muted)}
 .samples{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px}
 .samples .small{margin:0}
-.step .sh{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
-.sn{color:var(--muted);font-weight:650;font-size:13px;font-variant-numeric:tabular-nums}
-.st{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
-.sh .muted{font-size:13px;margin-left:auto}
-label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);margin:0 0 10px}
+main>form>.card{padding:13px 16px}
+.step .sh{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+.sn{color:var(--muted);font-weight:500;font-size:12px;font-variant-numeric:tabular-nums}
+.st{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.tag{font-size:11px;font-weight:600;color:var(--muted);border:1px solid var(--line);border-radius:var(--radius-s);
+padding:0 6px;margin-left:auto}
+.why{font-size:13px;color:var(--muted);margin:-4px 0 10px}
+label{display:flex;flex-direction:column;gap:4px;font-size:14px;font-weight:550;color:var(--ink);margin:0 0 12px}
+label .hint{font-size:12px;font-weight:400;color:var(--muted)}
+.side{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+border:1px solid currentColor;border-radius:var(--radius-s);padding:0 5px;margin-right:6px;vertical-align:1px}
+.side.buy{color:var(--ok)}.side.sale{color:var(--warn)}
 input,textarea{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);
 background:var(--card);border:1px solid var(--line);border-radius:var(--radius-s);padding:7px 10px}
+input:user-invalid{border-color:var(--err)}
 textarea{height:300px;resize:vertical}.row{display:flex;flex-wrap:wrap;gap:0 16px}.row>label{flex:1;min-width:160px}
+.unit{display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--radius-s);background:var(--card)}
+.unit input{border:0}.unit span{padding:0 10px;font-size:12px;color:var(--muted)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 button.primary{font:inherit;font-weight:600;padding:8px 20px;border-radius:var(--radius-s);cursor:pointer;
 border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink)}
 .go{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:2px 0 0}.go p{margin:0}
-details{margin-top:8px;font-size:14px}summary{cursor:pointer;color:var(--accent)}details ul{margin:6px 0;padding-left:18px}
+form .go{position:sticky;bottom:0;z-index:1;background:var(--bg);border-top:1px solid var(--line);
+padding:10px 0;margin:0}
+details{margin-top:8px;font-size:14px}summary{cursor:pointer;color:var(--muted);font-weight:550}
+summary:hover{color:var(--ink)}details ul{margin:6px 0;padding-left:18px}
+details h3{font-size:13px;margin:12px 0 2px}
 """
 
 
@@ -225,52 +262,57 @@ def live_pair() -> tuple[str, str] | None:
     return pair
 
 
+def starter_count() -> int:
+    try:
+        return len(json.loads(starter_rulebook())["rulebook"]["lines"])
+    except (ValueError, KeyError, TypeError):
+        return 0
+
+
 def index_page(fill: tuple[str, str] | None = None) -> str:
     """The form; `fill` puts a buy and a sale signature in its boxes."""
     e = html.escape
-    samples = "".join(f"<a href=/sample/{n}>Trade {n[-1]}</a>" for n in SAMPLES)
+    samples = "".join(f"<a href=/sample/{n}?v={BUILD}>Trade {n[-1]}</a>" for n in SAMPLES)
     try_it = "<a class=try href=/try>Try a live trade →</a>" if live_pair() else ""
     buy_v, sale_v = (f" value={e(fill[0])}", f" value={e(fill[1])}") if fill else ("", "")
-    filled = ("<p class=filled>Filled with a real trade on Solana, its buy and its sale. Press "
-              "<b>Grade →</b> below to read it live from Solana and Coingecko.</p>") if fill else ""
+    filled = ("<p class=filled><span><b>Example loaded:</b> the author's own Jupiter Perps SOL long, two real "
+              "Solana transactions. Press <b>Grade trade →</b> to read it live.</span>"
+              "<a href=/>Clear example</a></p>") if fill else ""
+    n = starter_count()
     return page("Rulebook grader", top("Did the trade follow its rules?",
-                "Give a Solana trade (a swap bought and sold, or a Jupiter Perps long opened and closed) and "
-                "the rulebook it was meant to follow. Each rule is graded on Coingecko on-chain bars: "
-                "followed, not followed, not read, or does not apply.") + f"""
+                "Give a Solana trade and the rulebook it was meant to follow. Each rule is graded on "
+                "Coingecko on-chain bars: followed, not followed, not read, or does not apply.") + f"""
 <div class=samples><nav class=kinds aria-label="Sample trades">{samples}</nav>
-<p class="small muted">Four real trades, graded from recorded bars. Trade C's rulebook was stamped before the buy; trade D is a DCA agent's buy, still held.</p>
+<p class="small muted">Four real trades, graded from recorded bars. Start with trade C: its rulebook was written before the buy.</p>
 {try_it}</div>
 <form method=post action=/grade>
-<section class="card step"><div class=sh><span class=sn>01</span><span class=st>The trade</span></div>
-<div class=can><p><b>Grades two kinds of trade</b></p>
-<p><b>Swap.</b> A Solana token bought, then sold, for USDC, USDT or SOL, in any swap app. The token
-needs pools Coingecko tracks.</p>
-<p><b>Jupiter Perps long.</b> SOL, ETH or BTC: paste the transaction that opened the position as the
-buy and the one that closed it as the sale (a stop-loss or take-profit close counts).</p>
-<p class=muted>Not graded: shorts, other perps apps, lending, liquidity, transfers.
-Full list under <i>Which trades can be graded</i>, below the boxes.</p></div>
-{filled}<label for=buy_sig>Buy transaction signature (perps: the open)
-<input id=buy_sig name=buy_sig required autocomplete=off spellcheck=false{buy_v}></label>
-<label for=sale_sig>Sale transaction signature (perps: the close)
-<input id=sale_sig name=sale_sig required autocomplete=off spellcheck=false{sale_v}></label>
-<details><summary>Where to find a signature</summary>
+<section class="card step"><div class=sh><span class=sn>1</span><span class=st>The trade</span></div>
+<p class=lead>Paste the buy and the sale. Works for a Solana swap, or a Jupiter Perps long on SOL, ETH or BTC.</p>
+{filled}<label for=buy_sig><span><span class="side buy">Buy</span>Buy transaction</span>
+<input id=buy_sig name=buy_sig required minlength=80 maxlength=90 autocomplete=off spellcheck=false{buy_v}>
+<span class=hint>A signature, 87 or 88 letters and digits. Perps: the transaction that opened the position.</span></label>
+<label for=sale_sig><span><span class="side sale">Sale</span>Sale transaction</span>
+<input id=sale_sig name=sale_sig required minlength=80 maxlength=90 autocomplete=off spellcheck=false{sale_v}>
+<span class=hint>Perps: the one that closed it, by hand, stop-loss or take-profit.</span></label>
+<details id=trades><summary>Help and supported trades</summary>
+<h3>Where to find a signature</h3>
 <ul class=small>
 <li><b>Phantom or Solflare:</b> open Activity, tap the trade, then <i>View on Solscan</i>. The signature
 is the long code after <code>/tx/</code> in the address bar.</li>
 <li><b>Jupiter:</b> open your trade history (perps: the position's history), and press the link
 beside the trade; it opens Solscan on the transaction.</li>
 <li><b>Solscan:</b> search your wallet address, find the trade under Transactions, and copy its signature.</li>
-<li>A signature is 87 or 88 letters and digits. The buy goes in the first box, the sale in the second.</li>
-</ul></details>
-<details id=trades><summary>Which trades can be graded</summary>
-<p class=small><b>Can be graded:</b></p><ul class=small>
-<li>One buy and one later sale of the same Solana token, the sale no bigger than the buy.</li>
-<li>Each swap paid in USDC, USDT or SOL, from any swap app. A route through SOL counts as one swap.</li>
-<li>A token whose pools Coingecko tracks.</li>
+<li>The buy goes in the first box, the sale in the second.</li>
+</ul>
+<h3>Which trades can be graded</h3>
+<ul class=small>
+<li><b>Swap:</b> one buy and one later sale of the same Solana token, the sale no bigger than the buy,
+each paid in USDC, USDT or SOL, from any swap app. A route through SOL counts as one swap.
+The token needs pools Coingecko tracks.</li>
 <li>A fee or profit split taken inside the same transaction (it is left out of the price).</li>
-<li>A Jupiter Perps long on SOL, ETH or BTC: the transaction that opened it and the one that
-closed it (by hand, or by a stop-loss or take-profit). Priced at the oracle price Jupiter logged.</li></ul>
-<p class=small><b>Refused, never guessed:</b></p><ul class=small>
+<li><b>Jupiter Perps long</b> on SOL, ETH or BTC: the transaction that opened it and the one that
+closed it. Priced at the oracle price Jupiter logged.</li></ul>
+<h3>Refused, never guessed</h3><ul class=small>
 <li>A route through another token, for example token → JUP → USDC. In Jupiter, turn on
 <i>Direct route only</i> (or route through SOL) and the swap can be read.</li>
 <li>Two different tokens swapped in one transaction.</li>
@@ -279,30 +321,32 @@ closed it (by hand, or by a stop-loss or take-profit). Priced at the oracle pric
 <li>A fill more than 2% outside the pools' 5-minute bar on Coingecko.</li>
 <li>A Jupiter Perps short, or a perps order request that a keeper had not yet filled
 (give the transaction that filled it).</li><li>Anything else that is not a swap: other perps apps, lending, liquidity deposits, transfers.</li></ul></details>
-<details><summary>Wallet</summary>
-<label for=wallet>Trader's wallet (optional: checks that each swap went the way its box says; never kept)
+<details><summary>Check the trader's wallet</summary>
+<label for=wallet>Wallet address <span class=hint>Optional. Checks that each swap went the way its box says; never kept.</span>
 <input id=wallet name=wallet autocomplete=off spellcheck=false></label></details></section>
-<section class="card step"><div class=sh><span class=sn>02</span><span class=st>The plan</span>
-<span class=muted>optional</span></div>
-<div class=row><label for=stop>Plan stop (a price)
-<input id=stop name=stop inputmode=decimal></label>
-<label for=target>Plan target (a price)
-<input id=target name=target inputmode=decimal></label></div></section>
-<section class="card step"><div class=sh><span class=sn>03</span><span class=st>The rulebook</span>
-<span class=muted>JSON</span></div>
-<label for=rulebook>Edit the numbers and words, or paste your own
+<section class="card step"><div class=sh><span class=sn>2</span><span class=st>The plan</span>
+<span class=tag>optional</span></div>
+<p class=why>Needed only to grade the plan's own stop and target.</p>
+<div class=row><label for=stop>Stop price
+<span class=unit><input id=stop name=stop inputmode=decimal><span>USD</span></span></label>
+<label for=target>Target price
+<span class=unit><input id=target name=target inputmode=decimal><span>USD</span></span></label></div></section>
+<section class="card step"><div class=sh><span class=sn>3</span><span class=st>The rulebook</span>
+<span class=tag>JSON</span></div>
+<label for=rulebook>Starter rulebook{f" · {n} rules" if n else ""}
+<span class=hint>An example to edit: change the numbers and words, or paste your own.</span>
 <textarea id=rulebook name=rulebook spellcheck=false>{e(starter_rulebook())}</textarea></label>
 <details><summary>What a line can check</summary><ul class=small>
 <li><code>rsi</code>: RSI 14 at the buy on <code>5m</code>, <code>1h</code> or <code>4h</code>, with <code>op</code> (&lt; &lt;= &gt; &gt;=) and <code>threshold</code>.</li>
-<li><code>stop</code>: never traded below <code>pct_below_entry</code>% under the buy (or a <code>price</code>; the Plan stop box wins). Add <code>"basis": "daily close"</code> to read UTC daily closes.</li>
-<li><code>target</code>: sold at or above <code>pct_above_entry</code>% over the buy (or a <code>price</code>; the Plan target box wins).</li>
+<li><code>stop</code>: never traded below <code>pct_below_entry</code>% under the buy (or a <code>price</code>; the plan's stop wins). Add <code>"basis": "daily close"</code> to read UTC daily closes.</li>
+<li><code>target</code>: sold at or above <code>pct_above_entry</code>% over the buy (or a <code>price</code>; the plan's target wins).</li>
 <li><code>held</code>: hours from buy to sale, with <code>op</code> and <code>hours</code>.</li>
 <li><code>fill</code>: the buy (an entry line) or the sale (an exit line) sat within 2% of the pools' 5-minute bar. The same check refuses the whole grade past 2%.</li>
 <li><code>private</code>: a <code>verdict</code> and <code>evidence</code> read by your own tool, passed through and counted as read privately.</li>
 <li>No <code>kind</code>: the line is shown as not read. Bars cannot settle it, and the grade says so.</li>
 </ul></details></section>
-<div class=go><button type=submit class=primary>Grade →</button>
-<p class="small muted">A grade takes up to a minute. Signatures and rulebooks are not kept.</p></div>
+<div class=go><button type=submit class=primary>Grade trade →</button>
+<p class="small muted">Up to a minute. Signatures and rulebooks are not kept.</p></div>
 </form>
 <footer><b>Data by Coingecko API</b> · <a href={SOURCE}>Source</a></footer>{FOOT}""")
 
@@ -413,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=300" if cache else "no-store")
+        self.send_header("Cache-Control", "no-cache" if cache else "no-store")
         for k, v in self.HEADERS.items():
             self.send_header(k, v)
         self.end_headers()

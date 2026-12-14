@@ -102,6 +102,7 @@ def test_index_has_the_form_the_samples_and_no_script(server):
     assert status == 200
     assert "<form" in body and "name=buy_sig" in body and "name=rulebook" in body
     assert "/sample/ride-A" in body and "/sample/ride-B" in body and "/sample/ride-C" in body
+    assert f"/sample/ride-A?v={web.BUILD}" in body and len(web.BUILD) == 8   # a new build, a new address
     assert body.index("/sample/ride-C") < body.index("/sample/ride-A")   # the clean ride comes first
     assert "<code>fill</code>" in body and "<code>private</code>" in body   # every public line kind is listed
     assert "pct_below_entry" in body and RIDE_A["rulebook"]["name"] not in body   # the box starts from the starter rulebook
@@ -122,21 +123,21 @@ def test_try_fills_a_live_pair_only_when_one_is_set(server, monkeypatch):
     assert "href=/try>Try a live trade" in get(url + "/")[1]
     status, body, headers = get(url + "/try")
     assert status == 200 and f"value={SIG_BUY}" in body and f"value={SIG_SALE}" in body
-    assert "Filled with a real trade" in body and headers["Cache-Control"] == "no-store"
+    assert "Example loaded" in body and headers["Cache-Control"] == "no-store"
     assert "value=" not in get(url + "/")[1].split("name=rulebook")[0]   # the plain form stays empty
 
 
 def test_samples_grade_offline(server):
     url = server()
     status, body, _ = get(url + "/sample/ride-A")
-    assert status == 200 and "MU · ride-A" in body and "← Grade another trade" in body
+    assert status == 200 and "MU · Ride book · lot 3 (sample)" in body and "← Back to trades" in body and ">Grade another trade</a>" in body
     status, body, _ = get(url + "/sample/ride-B")
-    assert status == 200 and "1 followed · 1 not followed · 10 not read" in body
+    assert status == 200 and "1 followed · 1 not followed · 10 other" in body and "12 not read" in body
     assert "action=/sample/ride-B/live" in body
     status, body, _ = get(url + "/sample/ride-C")
-    assert status == 200 and "NVDA · ride-C" in body and "after the buy" not in body
+    assert status == 200 and "NVDA · Ride book · lot 3 (sample)" in body and "after the buy" not in body
     status, body, _ = get(url + "/sample/trade-D")
-    assert status == 200 and "TSLA · trade-D" in body and "the trade is open" in body
+    assert status == 200 and "<h1>TSLA · DCA</h1>" in body and "the trade is open" in body
     assert get(url + "/sample/ride-Z")[0] == 404
     assert get(url + "/sample/../samples/ride-A")[0] == 404
 
@@ -155,7 +156,7 @@ def test_a_sample_regrades_on_live_bars(server, tmp_path, monkeypatch):
     monkeypatch.setattr(web, "fetch_market", lambda ride, client: calls.append(ride["id"]) or load_market(FIX_A))
     url = server()
     status, body = post(url + "/sample/ride-A/live", data=b"")
-    assert status == 200 and "bars fetched from Coingecko just now" in body and "MU · ride-A" in body
+    assert status == 200 and "bars fetched from Coingecko just now" in body and "MU · Ride book · lot 3 (sample)" in body
     post(url + "/sample/ride-A/live", data=b"")
     assert calls == ["ride-A", "ride-A"]                  # live every time, never the cache
     assert post(url + "/sample/ride-Z/live", data=b"")[0] == 404
@@ -167,8 +168,8 @@ def test_a_sample_regrades_on_live_bars(server, tmp_path, monkeypatch):
 def test_grade_reads_the_chain_and_the_cached_bars(server, cache):
     status, body = post(server() + "/grade", form())
     assert status == 200, body
-    assert "MU · your-trade" in body and "693.21" in body and "758.60" in body
-    assert "← Grade another trade" in body
+    assert "<h1>MU · " in body and "693.21" in body and "758.60" in body
+    assert "← Back to trades" in body and ">Grade another trade</a>" in body
     assert SIG_BUY not in body and SIG_SALE not in body       # only the tails
     assert f"…{SIG_BUY[-8:]}" in body
 
@@ -178,7 +179,7 @@ def test_grade_fetches_once_then_uses_the_cache(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(web, "fetch_market", lambda ride, client: calls.append(1) or load_market(FIX_A))
     for _ in range(2):
-        assert "MU · your-trade" in web.grade_form(form(), rpc=FakeRpc(), client=FakeClient())
+        assert "<h1>MU · " in web.grade_form(form(), rpc=FakeRpc(), client=FakeClient())
     assert len(calls) == 1
     (entry,) = (tmp_path / "cache").iterdir()
     assert SIG_BUY not in entry.name and len(entry.name) == 32
@@ -232,7 +233,7 @@ def test_a_slow_grade_streams_its_progress_then_the_report(server, cache, monkey
     assert status == 200 and "<script" not in body
     assert body.index("Grading your trade…") < body.index("Reading the buy and the sale from Solana")
     assert " rules<style>" in body and "price bars from Coingecko<style>" in body
-    assert "main.wait{display:none}" in body and "MU · your-trade" in body and "← Grade another trade" in body
+    assert "main.wait{display:none}" in body and "<h1>MU · " in body and "← Back to trades" in body and ">Grade another trade</a>" in body
     assert body.rstrip().endswith("</html>")
 
 

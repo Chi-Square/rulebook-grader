@@ -332,10 +332,12 @@ def test_report_page_carries_the_grade_the_credit_and_every_line():
     r = grade(RIDE_A, MARKET_A)
     page = render_html(r)
     assert "Data by Coingecko API" in page and "<script" not in page
-    assert "1 followed · 1 not followed · 6 read privately · 0 not read" in page and "2 followed · 0 not followed · 0 not read · 3 does not apply" in page
+    assert "1 followed · 1 not followed · 6 other" in page and "2 followed · 0 not followed · 3 other" in page
+    assert "3 of 4 rules followed" in page and "9 other lines: 6 read privately, 3 does not apply." in page
+    assert "Needs attention" in page and "<b>Entry rule 2.</b>" in page and "Trade details" in page
     assert page.count("<li class=") == len(r["lines"])            # every rule
-    assert "Fill check: the buy" in page and "Thin print left out" in page
-    assert "Lowest price while held 661.70" in page and "Note:" in page
+    assert "Data checks" in page and "Thin print left out" in page and "anomaly excluded" in page
+    assert "Lowest price while held 661.70" in page and "Retrospective grade." in page
     assert "http" not in page                                      # nothing fetched from outside
 
 
@@ -865,3 +867,61 @@ def test_fill_line_with_an_odd_side_on_an_open_trade_reads_the_buy_and_never_cra
     g = grade(r, MARKET_A)
     (v,) = [l for l in g["lines"] if l["n"] == 9 and l["kind"] == "fill"]
     assert v["state"] == NOT_READ and "was not checked" in v["evidence"]   # ride A's buy bar is empty
+
+
+# --- the fill's gap in dollars ------------------------------------------------------------
+
+def _late_proof(ride):
+    ride["rulebook"]["stamped_at"] = "2026-11-01T00:00:00Z"
+    ride["plan"]["written_at"] = "2026-11-07T19:00:00Z"
+    return ride
+
+
+def test_gap_costs_dollars_when_the_fill_has_a_size(ride):
+    low = 756.9580609678367
+    _late_proof(ride)["sale"].update(price=low * 0.99, size=10)      # sold 10 tokens 1% under the bar's low
+    r = grade(ride, MARKET_A)
+    sale = next(f for f in r["fills"] if f["what"] == "sale")
+    assert sale["cost_usd"] == pytest.approx(low * 0.01 * 10, abs=0.01)
+    assert "On 10 tokens that is about $75.70 less than the lowest market price." in render(r)
+    assert "less than the lowest market price" in render_html(r)
+
+
+def test_gap_in_the_traders_favour_is_said_so(ride):
+    _late_proof(ride)["sale"].update(price=ride["sale"]["price"] * 1.01, size=10)   # sold above the bar
+    r = grade(ride, MARKET_A)
+    sale = next(f for f in r["fills"] if f["what"] == "sale")
+    if sale["gap_pct"]:                                               # only when the price left the bar
+        assert sale["cost_usd"] < 0 and "more than the highest market price" in render(r)
+
+
+def test_no_size_no_dollars(ride):
+    _late_proof(ride)["sale"]["price"] = 756.9580609678367 * 0.99
+    r = grade(ride, MARKET_A)
+    assert all("cost_usd" not in f for f in r["fills"])
+    assert "tokens that is" not in render(r)
+
+
+def test_data_checks_fold_shows_counts_key_figures_and_escapes_notes(ride):
+    _late_proof(ride)["sale"].update(price=756.9580609678367 * 0.99, size=10, note="<i>x</i>")
+    page = render_html(grade(ride, MARKET_A))
+    assert "<details class=dc>" in page and "<details class=dc open" not in page      # quiet by default
+    assert "1 within 2%" in page and "<b>1.0% below</b>" in page and "<b>$75.70</b>" in page
+    assert "&lt;i&gt;x&lt;/i&gt;" in page and "<i>x</i>" not in page
+
+
+def test_report_says_where_the_trade_was_made_and_where_it_was_priced():
+    page = render_html(grade(RIDE_A, MARKET_A))
+    assert "<p class=lbl>Where</p><b>Ride Markets ride on Solana: bought through Jupiter, sold by Ride&#x27;s program</b> · MU token" in page
+    assert "price checked on 3 Coingecko pools on meteora, zerofi, raydium-clmm" in page
+    d = json.loads((ROOT / "samples" / "trade-D.json").read_text())
+    page = render_html(grade(d, load_market(ROOT / "tests" / "fixtures" / "trade-D")))
+    assert "<b>Baglab DCA bot, paper trade:" in page and "not sent to Solana" in page and "<h1>TSLA · DCA</h1>" in page
+
+
+def test_report_names_the_transactions_of_a_chain_trade(ride):
+    ride.update(venue="Jupiter Perps long on Solana")
+    ride["buy"]["tx"], ride["sale"]["tx"] = "abcd…wxyz", "efgh…stuv"
+    page = render_html(grade(ride, MARKET_A))
+    assert "<b>Jupiter Perps long on Solana</b>" in page
+    assert "read from transactions buy <span class=mono>abcd…wxyz</span>, sale <span class=mono>efgh…stuv</span>" in page

@@ -187,6 +187,12 @@ def fill_check(ride: dict, m5: dict[int, Bar]) -> list[dict]:
                 c.update(gap_pct=round((price - b.low) / b.low * 100, 3), why="below the pools' low")
             else:
                 c.update(gap_pct=round((price - b.high) / b.high * 100, 3), why="above the pools' high")
+            if c["gap_pct"] and f.get("size"):
+                # Dollars the gap cost on this fill's size: paying above the bar or selling below it
+                # costs the trader (positive); the other two ways favour them (negative).
+                edge = b.high if price > b.high else b.low
+                over = (price - edge) * float(f["size"])
+                c.update(size=float(f["size"]), cost_usd=round(over if what == "buy" else -over, 2))
         out.append(c)
     return out
 
@@ -447,7 +453,7 @@ def grade(ride: dict, market: Market) -> dict:
     buy = float(ride["buy"]["price"])
     change = None if open_ else round((float(ride["sale"]["price"]) / buy - 1) * 100, 2)
     res = {
-        "id": ride["id"], "ticker": ride["ticker"], "mint": ride["mint"],
+        "id": ride["id"], "ticker": ride["ticker"], "mint": ride["mint"], "venue": ride.get("venue"),
         "buy": ride["buy"], "sale": ride.get("sale"), "change_pct": change,
         "rulebook": {k: ride["rulebook"].get(k) for k in ("name", "stamped_at")},
         "plan": ride.get("plan"),
@@ -524,6 +530,20 @@ def header(r: dict) -> str:
     return bought + f"sold {when(ts(s['at']))} at {px(s['price'])} · {r['change_pct']:+.1f}%"
 
 
+def cost_words(f: dict) -> str:
+    """The fill's gap in dollars, when the chain gave its size; nothing otherwise.
+    cost_usd keeps the sign (positive costs the trader); the words say which edge it is measured from."""
+    c = f.get("cost_usd")
+    if c is None:
+        return ""
+    n = f["size"]
+    tokens = f"{n:,.2f}".rstrip("0").rstrip(".") if n >= 1 else f"{n:.4g}"
+    if abs(c) < 0.005:
+        return f" On {tokens} tokens that is under a cent."
+    edge = "more than the highest" if f["price"] > f["high"] else "less than the lowest"
+    return f" On {tokens} tokens that is about ${abs(c):,.2f} {edge} market price."
+
+
 def data_notes(r: dict) -> list[str]:
     """The fill check and thin prints, one sentence each, for the terminal and the page."""
     out = []
@@ -542,10 +562,46 @@ def data_notes(r: dict) -> list[str]:
             out.append(f"Fill check: the {f['what']} at {px(f['price'])}"
                        + (f", read on chain from transaction {f['tx']}," if f.get("tx") else "")
                        + f" is {abs(f['gap_pct']):.1f}% {f['why']} "
-                       f"({px(f['low'])}–{px(f['high'])}); within the {GAP_MAX * 100:g}% allowed.")
+                       f"({px(f['low'])}–{px(f['high'])}); within the {GAP_MAX * 100:g}% allowed."
+                       + cost_words(f))
     for x in r["data"]["thin_prints"]:
         out.append(f"Thin print left out: {day(ts(x['at']))} {x['at'][11:16]} UTC, {x['pool']} printed "
                    f"{px(x['price'])} on ${x['volume_usd']:,.0f} while the other pools sat at {px(x['others'])}.")
+    return out
+
+
+def data_checks(r: dict) -> list[dict]:
+    """The same checks as data_notes, cut for the page: a badge, one short line with its key figures,
+    and the long words kept for a Details fold. Every fill gets a row, so 'verified' is counted too."""
+    e = html.escape
+    out = []
+    for f in r["fills"]:
+        what = f["what"].capitalize()
+        more = []
+        if f.get("tx"):
+            more.append(f"Read on chain from transaction {f['tx']}.")
+        if f.get("note") and r["status"] != "refused":
+            more.append(f["note"])
+        if f["gap_pct"] is None and not f["inside"]:
+            out.append({"kind": "not checked", "line": f"{what} · {e(f['why'].split(';')[0])}", "more": more})
+            continue
+        rng = f"{px(f['low'])}–{px(f['high'])}"
+        if f["inside"]:
+            out.append({"kind": "verified", "line": f"{what} <b>{px(f['price'])}</b> inside the pools' 5-minute "
+                        f"bar {rng} · {e(when(ts(f['bar'])))}", "more": more})
+        elif r["status"] != "refused":       # a fill past the limit is in the refusal box already
+            side = f["why"].split()[0]
+            line = (f"{what} <b>{px(f['price'])}</b> · <b>{abs(f['gap_pct']):.1f}% {side}</b> the pools' "
+                    f"{'low' if side == 'below' else 'high'} ({rng})")
+            if f.get("cost_usd") is not None and abs(f["cost_usd"]) >= 0.005:
+                line += f" · <b>${abs(f['cost_usd']):,.2f}</b> on this size"
+            out.append({"kind": f"within {GAP_MAX * 100:g}%", "line": line,
+                        "more": [cost_words(f).strip()] * bool(cost_words(f)) + more})
+    for x in r["data"]["thin_prints"]:
+        out.append({"kind": "anomaly excluded",
+                    "line": f"Thin print left out · {e(day(ts(x['at'])))} {x['at'][11:16]} UTC · {e(x['pool'])}",
+                    "more": [f"Printed {px(x['price'])} on ${x['volume_usd']:,.0f} while the other pools sat at "
+                             f"{px(x['others'])}."]})
     return out
 
 
@@ -566,7 +622,7 @@ PAGE_CSS = """
 --brand:#7bc25e;--amber:#f0a456;--accent:#7bc25e;--accent-ink:#0f172a;--ok:#7bc25e;--up:#7bc25e;--down:#fb7185;
 --err:#fb7185;--warn:#f0a456;--ok-bg:#1c2c30;--warn-bg:#2a282f;--err-bg:#2b2235}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
-font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 main{max-width:900px;margin:0 auto;padding:16px}
 a{color:var(--accent)}
 h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 6px}h2 .muted{font-weight:400}
@@ -582,21 +638,45 @@ p{margin:6px 0}.muted{color:var(--muted)}.small{font-size:13px}
 min-width:0;overflow-wrap:break-word}
 .trade{display:flex;flex-wrap:wrap;gap:8px 28px}
 .lbl{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 2px}
-.trade b{font-variant-numeric:tabular-nums}.up{color:var(--up)}.down{color:var(--down)}
-.rc-warn{border:1px solid var(--warn);background:var(--warn-bg);border-radius:10px;padding:10px 14px;margin:0 0 14px}
-.rc-warn b{color:var(--warn)}.rc-warn ul{margin:4px 0;padding-left:18px}.rc-warn span{font-size:13px;color:var(--muted)}
+.trade b{font-variant-numeric:tabular-nums}.where{flex-basis:100%;font-size:14px;border-top:1px solid var(--line);padding-top:8px}
+.mono{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}.up{color:var(--up)}.down{color:var(--down)}
+.rc-warn{border:1px solid var(--warn);background:var(--warn-bg);border-radius:10px;padding:8px 14px;margin:0 0 14px;
+font-size:14px}
+.rc-warn b{color:var(--warn)}.rc-warn ul{margin:6px 0 2px;padding-left:18px;color:var(--muted)}
+.rc-warn summary{cursor:pointer;list-style:none}.rc-warn summary::-webkit-details-marker{display:none}
+.rc-warn .more{color:var(--accent);white-space:nowrap}
 .rc-warn.err{border-color:var(--err);background:var(--err-bg)}.rc-warn.err b{color:var(--err)}
+.verdict{font-size:30px;font-weight:700;line-height:1.2;margin:10px 0 0;padding-left:12px;border-left:5px solid var(--brand)}
+.verdict.amber{border-color:var(--amber)}.verdict.red{border-color:var(--down)}
+.result{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 22px;margin:12px 0 0;font-variant-numeric:tabular-nums}
+.result .big{font-size:22px}
+.attn{border-left:4px solid var(--down)}.attn p{margin:4px 0}.attn .rc-r{color:var(--muted);font-size:14px;margin-bottom:10px}
+.td .trade{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);color:var(--ink);font-size:14px}
+.rc-list summary{cursor:pointer;list-style:none}.rc-list summary::-webkit-details-marker{display:none}
+.rc-list summary::after{content:"▾";color:var(--muted);font-size:12px}.rc-list details[open] summary::after{content:"▴"}
 .rc-list{list-style:none;padding:0;margin:4px 0 0}
-.rc-list li{padding:12px 0 10px;border-top:1px solid var(--line)}
+.rc-list li{padding:9px 0 8px;border-top:1px solid var(--line)}
 .rc-top{display:flex;align-items:baseline;gap:8px}
 .rc-n{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;min-width:1.4em}
 .rc-t{flex:1;min-width:0;font-weight:600;overflow-wrap:anywhere}
 .rc-s{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;color:var(--muted);
 border:1px solid currentColor;border-radius:var(--radius-s);padding:0 6px}
-.rc-followed .rc-s{color:var(--ok)}.rc-not-followed .rc-s{color:var(--down)}
+.rc-not-followed .rc-s{color:var(--down)}
 .rc-body{margin:4px 0 0 calc(1.4em + 8px);display:grid;gap:3px;font-size:14px;overflow-wrap:anywhere;min-width:0}
 .rc-r{font-variant-numeric:tabular-nums}.rc-cc{font-size:13px;color:var(--muted)}
-.checks{margin:0;padding-left:18px;font-size:14px}
+.dc{border-left:3px solid var(--line);padding:2px 0 2px 14px;margin:4px 0 16px;font-size:13px;color:var(--muted)}
+.dc>summary{cursor:pointer;list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.dc>summary::-webkit-details-marker{display:none}
+.dc>summary .lbl{margin:0}.dc>summary .more{color:var(--accent);margin-left:auto}
+.dc[open]>summary .more::after{content:"Hide details ▴"}.dc:not([open])>summary .more::after{content:"Show details ▾"}
+.dc-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:7px 0;border-top:1px solid var(--line)}
+.dc-row:first-of-type{margin-top:8px}.dc-row>span:not(.dc-b){flex:1;min-width:0;overflow-wrap:anywhere}
+.dc-row b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.dc-b{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;
+border:1px solid currentColor;border-radius:var(--radius-s);padding:0 6px;min-width:9.5em;text-align:center}
+.dc-verified{color:var(--ok)}
+.dc-row details{flex-basis:100%;margin:2px 0 0 calc(9.5em + 24px)}
+.dc-row details summary{cursor:pointer;font-size:12px}.dc-row details p{margin:3px 0;font-size:12px}
 footer{margin:18px 0 0;padding-top:10px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
 footer b{color:var(--ink);font-weight:600}
 .foot{margin:14px 0 4px;text-align:center;color:var(--muted);font-size:13px}
@@ -609,69 +689,124 @@ STATE_CLASS = {FOLLOWED: "rc-followed", NOT_FOLLOWED: "rc-not-followed", NOT_REA
                READ_PRIVATELY: "rc-private"}
 
 
+def where(r: dict) -> str:
+    """Where the trade was made and where its price was checked, as page HTML."""
+    e = html.escape
+    m = r["mint"]
+    out = [f"<b>{e(r.get('venue') or 'Solana')}</b> · {e(r['ticker'])} token "
+           f"<span class=mono>{e(m[:4])}…{e(m[-4:])}</span>"]
+    txs = [f"{f['what']} <span class=mono>{e(f['tx'])}</span>" for f in r["fills"] if f.get("tx")]
+    if txs:
+        out.append("read from transactions " + ", ".join(txs))
+    dexes = list(dict.fromkeys(p.split()[0] for p in r["data"]["pools"]))
+    if dexes:
+        n = len(r["data"]["pools"])
+        out.append(f"price checked on {n} Coingecko pool{'s' * (n != 1)} on {e(', '.join(dexes))}")
+    return "<br>".join(out)
+
+
+def heading(r: dict) -> str:
+    """The page's name for a trade: its ticker and its rulebook's name (TSLA · DCA); the id when unnamed."""
+    return f"{r['ticker']} · {(r['rulebook'].get('name') or '').strip() or r['id']}"
+
+
+def tally(lines: list[dict]) -> tuple[int, int, int]:
+    """Followed, not followed and every other line, by the word each line is shown under."""
+    f = sum(shown(l) == FOLLOWED for l in lines)
+    nf = sum(shown(l) == NOT_FOLLOWED for l in lines)
+    return f, nf, len(lines) - f - nf
+
+
+def others(lines: list[dict]) -> str:
+    n = {s: sum(shown(l) == s for l in lines) for s in (READ_PRIVATELY, NOT_READ, NA)}
+    return ", ".join(f"{k} {s}" for s, k in n.items() if k)
+
+
 def render_html(r: dict) -> str:
-    """One self-contained page of the grade: no script, no chart, no outside file, no address."""
+    """One self-contained page of the grade: no script, no chart, no outside file, no address.
+    The answer first (how many measured rules were followed, the trade's result, a late-rules
+    banner), then the rules that were not followed, then every rule with its evidence folded."""
     e = html.escape
     b, s = r["buy"], r["sale"]
     rb = r["rulebook"]
     lines = r["lines"]
+    f, nf, other = tally(lines)
     if r["status"] == "refused":
-        state = "<span class='dot red'></span>Refused: a fill does not match the market"
-    elif r["late"]:
-        state = "<span class='dot amber'></span>Graded, with a note"
+        verdict, tone, sub = "Not graded", "red", "A fill does not match the market."
     else:
-        state = "<span class=dot></span>Graded"
+        tone = "" if not nf else "amber" if f else "red"
+        verdict = f"{f} of {f + nf} rules followed" if f + nf else "No rule could be measured"
+        sub = "Measured on Coingecko price bars."
+        if other:
+            sub += f" {other} other line{'s' * (other != 1)}: {others(lines)}."
     if s is None:
-        if r["status"] != "refused":
-            state += " · the trade is open"
-        sold = "<div><p class=lbl>Sold</p><b>not yet</b> · the trade is open</div>"
+        result = (f"<span>Bought <b>{e(px(b['price']))}</b></span><span>Sold <b>not yet</b></span>"
+                  "<span class=muted>the trade is open</span>")
     else:
         move = "up" if r["change_pct"] >= 0 else "down"
-        sold = (f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>"
-                f"<div><p class=lbl>Change</p><b class={move}>{r['change_pct']:+.1f}%</b></div>")
-    tally = "".join(f"<span class=sep>·</span><span>{e(x)}</span>" for x in counts(lines).split(" · ")) \
-        if r["status"] != "refused" else ""
-    body = ["<div class=top>"
-            f"<p class=eyebrow>{EYEBROW}</p>"
-            f"<h1>{e(r['ticker'])} · {e(r['id'])}</h1>"
-            f"<p class=sub>Did the trade follow its rules? · Rulebook: {e(rb['name'] or '')}"
-            + (f" · stamped {e(day(ts(rb['stamped_at'])))}" if rb.get("stamped_at") else "") + "</p>"
-            f"<p class=status><span>{state}</span>{tally}</p></div>",
-            "<div class='card trade'>"
-            f"<div><p class=lbl>Bought</p><b>{e(px(b['price']))}</b> · {e(when(ts(b['at'])))}</div>"
-            f"{sold}</div>"]
+        result = (f"<span><b class='big {move}'>{r['change_pct']:+.1f}%</b> return</span>"
+                  f"<span>Bought <b>{e(px(b['price']))}</b></span><span>Sold <b>{e(px(s['price']))}</b></span>")
+    body = [f"<div class=top><h1>{e(heading(r))}</h1>"
+            f"<p class='verdict {tone}'>{e(verdict)}</p><p class=sub>{e(sub)}</p>"
+            f"<p class=result>{result}</p></div>"]
     if r["status"] == "refused":
         body.append("<div class='rc-warn err'><b>⚠ Cannot be graded: a fill does not match Coingecko's bars.</b><ul>"
                     + "".join(f"<li>{e(x)}</li>" for x in r["refusal"])
                     + "".join(f"<li>Also: {e(x)}</li>" for x in r["late"]) + "</ul></div>")
     elif r["late"]:
-        body.append("<div class=rc-warn><b>⚠ Note: rules written after the trade</b><ul>"
-                    + "".join(f"<li>{e(x)}</li>" for x in r["late"])
-                    + "</ul><span>The trade was not made under these rules; the grade shows how it measures "
-                    "against them.</span></div>")
+        body.append("<details class=rc-warn><summary><b>Retrospective grade.</b> These rules were written after "
+                    "the trade, so the grade does not show the trade followed a plan it already had. "
+                    "<span class=more>Timing details ▾</span></summary><ul>"
+                    + "".join(f"<li>{e(x)}</li>" for x in r["late"]) + "</ul></details>")
+    broken = [l for l in lines if shown(l) == NOT_FOLLOWED]
+    if broken:
+        body.append(f"<section class='card attn'><h2>Needs attention <span class=muted>· {len(broken)} "
+                    f"rule{'s' * (len(broken) != 1)} not followed</span></h2>"
+                    + "".join(f"<p><b>{l['side'].capitalize()} rule {l['n']}.</b> {e(l['words'])}</p>"
+                              f"<p class=rc-r>{e(l['evidence'])}</p>" for l in broken) + "</section>")
     for side in ("entry", "exit"):
         lines = [l for l in r["lines"] if l["side"] == side]
         if not lines:
             continue
+        f, nf, other = tally(lines)
         body.append(f"<section class=card><h2>{side.capitalize()} rules "
-                    f"<span class=muted>· {e(counts(lines))}</span></h2><ul class=rc-list>")
+                    f"<span class=muted>· {f} followed · {nf} not followed"
+                    + (f" · {other} other" if other else "") + "</span></h2><ul class=rc-list>")
         for l in lines:
             settled = l["state"] in (FOLLOWED, NOT_FOLLOWED) and not l.get("private")
-            body.append(f"<li class={STATE_CLASS[shown(l)]}><div class=rc-top><span class=rc-n>{l['n']}</span>"
-                        f"<span class=rc-t>{e(l['words'])}</span>"
-                        f"<span class=rc-s>{GLYPH[l['state']]} {e(shown(l))}</span></div>"
+            body.append(f"<li class={STATE_CLASS[shown(l)]}><details><summary class=rc-top>"
+                        f"<span class=rc-n>{l['n']}</span><span class=rc-t>{e(l['words'])}</span>"
+                        f"<span class=rc-s>{GLYPH[l['state']]} {e(shown(l))}</span></summary>"
                         f"<div class=rc-body><div class={'rc-r' if settled else 'rc-cc'}>{e(l['evidence'])}</div>"
-                        "</div></li>")
+                        "</div></details></li>")
         body.append("</ul></section>")
-    notes = data_notes(r)
-    if notes:
-        body.append("<section class=card><p class=lbl>Data checks</p><ul class=checks>"
-                    + "".join(f"<li>{e(x)}</li>" for x in notes) + "</ul></section>")
+    sold = ("<div><p class=lbl>Sold</p><b>not yet</b> · the trade is open</div>" if s is None else
+            f"<div><p class=lbl>Sold</p><b>{e(px(s['price']))}</b> · {e(when(ts(s['at'])))}</div>")
+    body.append("<details class='dc td'><summary><span class=lbl>Trade details</span>"
+                "<span>times, venue, token, pools</span><span class=more></span></summary><div class=trade>"
+                f"<div><p class=lbl>Bought</p><b>{e(px(b['price']))}</b> · {e(when(ts(b['at'])))}</div>{sold}"
+                + (f"<div><p class=lbl>Rulebook</p>stamped {e(day(ts(rb['stamped_at'])))}</div>"
+                   if rb.get("stamped_at") else "")
+                + f"<div class=where><p class=lbl>Where</p>{where(r)}</div></div></details>")
+    checks = data_checks(r)
+    if checks:
+        kinds = {}
+        for c in checks:
+            kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
+        body.append("<details class=dc><summary><span class=lbl>Data checks</span>"
+                    + "".join(f"<span>{n} {e(k)}</span>" for k, n in kinds.items())
+                    + "<span class=more></span></summary>"
+                    + "".join(f"<div class=dc-row><span class='dc-b dc-{c['kind'].split()[0]}'>{e(c['kind'])}</span>"
+                              f"<span>{c['line']}</span>"
+                              + (f"<details><summary>Details</summary>{''.join(f'<p>{e(x)}</p>' for x in c['more'])}"
+                                 "</details>" if c["more"] else "")
+                              + "</div>" for c in checks)
+                    + "</details>")
     body.append(f"<footer><b>{e(r['data']['credit'])}</b> · {e(footer(r).split(' · ', 1)[1])}<br>"
                 f"Pools: {e(', '.join(r['data']['pools']))}</footer>{FOOT}")
     return ("<!DOCTYPE html>\n<html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width, initial-scale=1'>"
-            f"<title>{e(r['ticker'])} {e(r['id'])} · rulebook grade</title><style>{PAGE_CSS}</style></head>"
+            f"<title>{e(heading(r))} · rulebook grade</title><style>{PAGE_CSS}</style></head>"
             f"<body><main>{''.join(body)}</main></body></html>\n")
 
 

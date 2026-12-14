@@ -5,8 +5,8 @@
 **Live:** https://rulebook-grader.fly.dev (four sample trades one click away, or grade your own from two Solana signatures)
 
 No trades of your own? Press **Try a live trade →** on the page: it fills both boxes with the
-author's own Jupiter Perps SOL long (opened, then closed by its stop), and **Grade →** reads it live from
-Solana and Coingecko. The page's *Where to find a signature* shows how to get your own from Phantom,
+author's own Jupiter Perps SOL long (opened, then closed by its stop), and **Grade trade →** reads it live from
+Solana and Coingecko. The page's *Help and supported trades* shows how to get your own from Phantom,
 Jupiter or Solscan. (The pair is set on the server, `TRY_BUY_SIG` and `TRY_SALE_SIG`, not kept in
 this repo.)
 
@@ -143,6 +143,12 @@ volume is left out and named in the output, so one thin trade cannot mark a line
 bars. A fill more than 2% from the market stops the grade: wrong data never gets a verdict. The
 2% is measured outside the low–high range of the fill's 5-minute bar. A refused trade says which
 fill did not match and by how much, and no line is graded.
+
+**The same check reads slippage.** A fill that lands outside its bar but inside the 2% is reported
+with its gap in percent, and, when the trade was read from the chain and its size is known, in
+dollars against the market's best or worst price. Where the pool's own legs can be read, the price is the pool's, so an app's fee is not counted as
+slippage. A rulebook line of kind `fill` turns that into a graded rule. A fill inside its bar reads
+as no gap: the check catches a poor fill, it does not rank good ones.
 
 The client (`grader/coingecko.py`) also offers `token()` (`/networks/solana/tokens/{mint}`) and
 `rwas_list()` (`/rwas/list`, which needs a key) for callers that want them; the grader itself does

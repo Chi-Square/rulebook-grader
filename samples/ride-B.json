@@ -2,6 +2,7 @@
   "id": "ride-B",
   "ticker": "MU",
   "mint": "MUxEsUKSMACyw5fZf68wxf5FLnZVhtU9CwH8uNNGay1",
+  "venue": "Ride Markets ride on Solana: bought through Jupiter, sold by Ride's program",
   "side": "long",
   "buy": {"at": "2026-11-20T16:11:44Z", "price": 626.6601514278451},
   "sale": {

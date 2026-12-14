@@ -496,7 +496,8 @@ def ride_from_swaps(buy: Swap, sale: Swap, *, rulebook: dict, plan: dict | None 
     if None not in (buy.size, sale.size) and sale.size > buy.size * 1.001:
         raise ChainError(f"the sale {sale.tx} sold {sale.size:g}, more than the buy {buy.tx} took ({buy.size:g})")
     return {"id": id, "ticker": ticker or buy.name or buy.mint[:4] + "…", "mint": buy.mint, "side": "long",
-            "source": "chain", "buy": fill(buy), "sale": fill(sale),
+            "source": "chain", "venue": "Jupiter Perps long on Solana" if buy.basis == "perp" else "Swap on Solana",
+            "buy": fill(buy), "sale": fill(sale),
             "plan": plan or {"stop": None, "target": None, "words": None, "written_at": None},
             "rulebook": rulebook}
 
